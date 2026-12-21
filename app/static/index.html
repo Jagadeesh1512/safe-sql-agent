@@ -190,6 +190,16 @@
       els.alertBanner.classList.add("hidden");
     }
 
+    function formatErrorDetail(detail, fallback) {
+      if (typeof detail === "string" && detail.trim()) return detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        return detail
+          .map((item) => (item && typeof item.msg === "string" ? item.msg : JSON.stringify(item)))
+          .join("; ");
+      }
+      return fallback;
+    }
+
     function buildGenericPrompts(tables) {
       if (!tables || tables.length === 0) return FLEET_PROMPTS;
       const first = tables[0].name;
@@ -376,9 +386,9 @@
 
       try {
         const res = await fetch("/db/upload", { method: "POST", body: formData });
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
         if (!res.ok) {
-          showAlert(data.detail || "Upload failed.");
+          showAlert(formatErrorDetail(data && data.detail, `Upload failed (HTTP ${res.status}).`));
           return;
         }
         activeSessionId = data.session_id;
@@ -408,8 +418,12 @@
     els.copySqlBtn.addEventListener("click", async (e) => {
       e.preventDefault();
       if (!activeSql) return;
-      await navigator.clipboard.writeText(activeSql);
-      els.copySqlBtn.textContent = "Copied";
+      try {
+        await navigator.clipboard.writeText(activeSql);
+        els.copySqlBtn.textContent = "Copied";
+      } catch (err) {
+        els.copySqlBtn.textContent = "Copy failed";
+      }
       setTimeout(() => {
         els.copySqlBtn.textContent = "Copy SQL";
       }, 1400);
@@ -430,9 +444,9 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ question, session_id: activeSessionId }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
         if (!res.ok) {
-          showAlert(data.detail || "Request failed.");
+          showAlert(formatErrorDetail(data && data.detail, `Request failed (HTTP ${res.status}).`));
           return;
         }
 

@@ -42,6 +42,20 @@ class TestValidQueries:
         assert isinstance(parsed, exp.Select)
         assert "LIMIT 100" in rewritten.upper()
 
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT 1; -- trailing line comment",
+            "SELECT id FROM vehicles; /* trailing block comment */",
+            "-- lead\nSELECT id FROM vehicles;\n-- tail",
+        ],
+    )
+    def test_select_with_trailing_comment_after_semicolon_allowed(self, sql):
+        rewritten = validate_and_rewrite_sql(sql)
+        parsed = sqlglot.parse_one(rewritten, read="sqlite")
+        assert isinstance(parsed, exp.Select)
+        assert "LIMIT 100" in rewritten.upper()
+
     def test_with_cte_select_allowed_and_clamped(self):
         sql = """
         WITH vehicle_totals AS (
@@ -92,15 +106,24 @@ class TestBlockedQueries:
         with pytest.raises(SQLGuardrailError):
             validate_and_rewrite_sql(sql)
 
-    def test_unparseable_sql_rejected(self):
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT FROM WHERE ((( ))",
+            "SELECT 1 /* unclosed comment",
+            "SELECT 'unterminated string",
+        ],
+    )
+    def test_unparseable_or_unterminated_sql_rejected(self, sql):
         with pytest.raises(SQLGuardrailError):
-            validate_and_rewrite_sql("SELECT FROM WHERE ((( ))")
+            validate_and_rewrite_sql(sql)
 
     @pytest.mark.parametrize(
         "sql",
         [
             "SELECT 1; DROP TABLE vehicles",
             "SELECT id FROM vehicles; SELECT id FROM trips",
+            "SELECT 1; /* comment */ SELECT 2",
             "SELECT 1; DELETE FROM trips;",
         ],
     )
@@ -158,8 +181,26 @@ class TestBlockedQueries:
             "SELECT edit('foo', 'vi')",
             "SELECT fts3_tokenizer('simple')",
             "SELECT readfile('/etc/passwd')",
+            "SELECT * FROM pragma_database_list",
+            "SELECT * FROM pragma_table_info('vehicles')",
+            "SELECT randomblob(1000000000)",
+            "SELECT zeroblob(1000000000)",
+            "SELECT pg_read_file('/etc/passwd')",
+            "SELECT pg_sleep(10)",
+            "SELECT nextval('vehicles_id_seq')",
         ],
     )
-    def test_forbidden_sqlite_functions_rejected(self, sql):
+    def test_forbidden_functions_and_tvfs_rejected(self, sql):
         with pytest.raises(SQLGuardrailError):
             validate_and_rewrite_sql(sql)
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM vehicles FOR UPDATE",
+            "SELECT * INTO evil_table FROM vehicles",
+        ],
+    )
+    def test_postgres_locking_and_select_into_rejected(self, sql):
+        with pytest.raises(SQLGuardrailError):
+            validate_and_rewrite_sql(sql, dialect="postgres")

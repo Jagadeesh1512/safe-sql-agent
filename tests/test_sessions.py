@@ -117,6 +117,26 @@ def test_upload_sanitizes_path_traversal_filename(tmp_path: Path):
     assert len(saved_files) == 1
     assert sessions_dir.resolve() in saved_files[0].resolve().parents
 
+    info_win = mgr.create_session(r"..\..\win_evil.db", db_bytes)
+    assert info_win.filename == "win_evil.db"
+
+
+def test_upload_rejects_null_byte_filename_and_corrupt_body_cleanly(tmp_path: Path):
+    db_bytes = _make_sqlite_bytes(tmp_path, "CREATE TABLE t (id INT);")
+    sessions_dir = tmp_path / "sessions"
+    settings = Settings(_env_file=None, session_root_dir=str(sessions_dir))
+    mgr = DatabaseSessionManager(settings)
+
+    with pytest.raises(SessionValidationError, match="filename"):
+        mgr.create_session("evil\x00.db", db_bytes)
+
+    corrupt_bytes = b"SQLite format 3\x00" + (b"\xff" * 200)
+    with pytest.raises(SessionValidationError):
+        mgr.create_session("corrupt.db", corrupt_bytes)
+
+    # Confirm no leftover empty or corrupt directories remain
+    assert list(sessions_dir.iterdir()) == []
+
 
 def test_expired_session_is_cleaned_up_and_raises_not_found(tmp_path: Path, monkeypatch):
     db_bytes = _make_sqlite_bytes(tmp_path, "CREATE TABLE t (id INT);")

@@ -54,7 +54,10 @@ class _SessionRecord:
 
 
 def _sanitize_filename(filename: str) -> str:
-    clean_name = PurePosixPath((filename or "").replace("\\", "/")).name.strip()
+    raw = filename or ""
+    if "\x00" in raw or any(ord(ch) < 32 for ch in raw):
+        raise SessionValidationError("Invalid filename: control characters are not allowed.")
+    clean_name = PurePosixPath(raw.replace("\\", "/")).name.strip()
     if not clean_name or clean_name in {".", ".."}:
         return "uploaded.db"
     return clean_name
@@ -152,7 +155,7 @@ class DatabaseSessionManager:
         except SessionValidationError:
             shutil.rmtree(session_dir, ignore_errors=True)
             raise
-        except (DatabaseExecutionError, OSError) as exc:
+        except (DatabaseExecutionError, OSError, ValueError) as exc:
             shutil.rmtree(session_dir, ignore_errors=True)
             raise SessionValidationError(f"Could not open SQLite database: {exc}") from exc
 

@@ -120,3 +120,82 @@ def test_create_engine_for_url_sqlite_and_invalid_scheme(club_like_db: Path):
 
     with pytest.raises(ValueError, match="Unsupported DATABASE_URL"):
         create_engine_for_url("mysql://user:pass@localhost/db")
+
+
+def test_sqlite_connect_closes_handle_if_pragma_fails(club_like_db: Path, monkeypatch):
+    import sqlite3 as real_sqlite3
+
+    closed = {"flag": False}
+
+    class FakeConn:
+        def execute(self, sql):
+            raise real_sqlite3.DatabaseError("corrupt db")
+
+        def close(self):
+            closed["flag"] = True
+
+    monkeypatch.setattr("app.db.engine.sqlite3.connect", lambda *a, **kw: FakeConn())
+    engine = SQLiteReadOnlyEngine(club_like_db)
+    with pytest.raises(real_sqlite3.DatabaseError):
+        engine._connect()
+    assert closed["flag"] is True
+
+
+def test_postgres_engine_sets_conn_read_only_without_manual_begin(monkeypatch):
+    import psycopg
+    from app.db.engine import PostgresReadOnlyEngine
+
+    executed_sql: list[str] = []
+
+    class FakeDesc:
+        def __init__(self, name: str):
+            self.name = name
+
+    class FakeCursor:
+        description = [FakeDesc("id")]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            executed_sql.append(sql)
+
+        def fetchmany(self, n):
+            return [(1,)]
+
+        def fetchall(self):
+            return []
+
+        def fetchone(self):
+            return None
+
+    class FakePgConn:
+        def __init__(self):
+            self.read_only = None
+            self.rolled_back = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return FakeCursor()
+
+        def rollback(self):
+            self.rolled_back = True
+
+    fake_conn = FakePgConn()
+    monkeypatch.setattr(psycopg, "connect", lambda dsn: fake_conn)
+
+    pg_engine = PostgresReadOnlyEngine("postgresql://user:pass@localhost/db", query_timeout_seconds=5.0)
+    res = pg_engine.execute_readonly("SELECT id FROM vehicles")
+    assert fake_conn.read_only is True
+    assert fake_conn.rolled_back is True
+    assert not any("BEGIN READ ONLY" in s.upper() for s in executed_sql)
+    assert any("SET LOCAL statement_timeout" in s for s in executed_sql)
+    assert res.rows == [{"id": 1}]

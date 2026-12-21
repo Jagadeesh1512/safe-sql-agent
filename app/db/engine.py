@@ -84,7 +84,11 @@ class SQLiteReadOnlyEngine(DatabaseEngine):
             raise FileNotFoundError(f"SQLite database file not found: {self.db_path}")
         uri = f"{self.db_path.resolve().as_uri()}?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=5.0, check_same_thread=False)
-        conn.execute("PRAGMA query_only = ON;")
+        try:
+            conn.execute("PRAGMA query_only = ON;")
+        except Exception:
+            conn.close()
+            raise
         return conn
 
     def get_schema(self) -> list[TableSchema]:
@@ -197,9 +201,9 @@ class PostgresReadOnlyEngine(DatabaseEngine):
 
         timeout_ms = max(100, int(self.query_timeout_seconds * 1000))
         with psycopg.connect(self.dsn) as conn:
+            conn.read_only = True
             try:
                 with conn.cursor() as cur:
-                    cur.execute("BEGIN READ ONLY")
                     cur.execute(f"SET LOCAL statement_timeout = '{timeout_ms}ms'")
                     cur.execute(
                         """
@@ -297,9 +301,9 @@ class PostgresReadOnlyEngine(DatabaseEngine):
         timeout_ms = max(100, int(self.query_timeout_seconds * 1000))
         start = time.monotonic()
         with psycopg.connect(self.dsn) as conn:
+            conn.read_only = True
             try:
                 with conn.cursor() as cur:
-                    cur.execute("BEGIN READ ONLY")
                     cur.execute(f"SET LOCAL statement_timeout = '{timeout_ms}ms'")
                     cur.execute(safe_sql)
                     columns = [desc.name for desc in (cur.description or [])]

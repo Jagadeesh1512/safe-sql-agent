@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.errors import ParseError
+from sqlglot.errors import SqlglotError
 
 
 class SQLGuardrailError(ValueError):
@@ -33,6 +33,8 @@ _FORBIDDEN_NODE_NAMES = (
     "Revoke",
     "Replace",
     "TruncateTable",
+    "Lock",
+    "Into",
 )
 
 _FORBIDDEN_NODE_TYPES: tuple[type[exp.Expression], ...] = tuple(
@@ -47,13 +49,25 @@ _ALLOWED_ROOT_TYPES: tuple[type[exp.Expression], ...] = tuple(
     if (node_cls := getattr(exp, name, None)) is not None and isinstance(node_cls, type)
 )
 
-_FORBIDDEN_SQLITE_FUNCTIONS = frozenset(
+_FORBIDDEN_FUNCTIONS = frozenset(
     {
         "load_extension",
         "writefile",
         "edit",
         "fts3_tokenizer",
         "readfile",
+        "randomblob",
+        "zeroblob",
+        "pg_read_file",
+        "pg_read_binary_file",
+        "pg_ls_dir",
+        "pg_sleep",
+        "lo_import",
+        "lo_export",
+        "set_config",
+        "dblink",
+        "nextval",
+        "setval",
     }
 )
 
@@ -93,10 +107,14 @@ def validate_and_rewrite_sql(sql: str, dialect: str = "sqlite", max_rows: int = 
 
     try:
         parsed_list = sqlglot.parse(sql, read=dialect)
-    except ParseError as exc:
+    except SqlglotError as exc:
         raise SQLGuardrailError(f"Invalid SQL syntax: {exc}") from exc
 
-    statements = [stmt for stmt in parsed_list if stmt is not None]
+    statements = [
+        stmt
+        for stmt in parsed_list
+        if stmt is not None and not isinstance(stmt, exp.Semicolon)
+    ]
     if len(statements) == 0:
         raise SQLGuardrailError("SQL query contains no executable statement.")
     if len(statements) > 1:
@@ -113,8 +131,16 @@ def validate_and_rewrite_sql(sql: str, dialect: str = "sqlite", max_rows: int = 
             raise SQLGuardrailError(
                 f"Forbidden SQL operation detected: {type(node).__name__}."
             )
+        if isinstance(node, exp.Table):
+            table_name = (node.name or "").strip().lower()
+            if table_name.startswith("pragma_"):
+                raise SQLGuardrailError(
+                    f"Forbidden SQLite PRAGMA table function detected: {table_name}."
+                )
         func_name = _extract_function_name(node)
-        if func_name and func_name in _FORBIDDEN_SQLITE_FUNCTIONS:
+        if func_name and (
+            func_name.startswith("pragma_") or func_name in _FORBIDDEN_FUNCTIONS
+        ):
             raise SQLGuardrailError(f"Forbidden SQL function detected: {func_name}.")
 
     bounded = _clamp_limit(root, max_rows=max_rows)
