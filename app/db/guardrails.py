@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import ParseError
+
+
+class SQLGuardrailError(ValueError):
+    """Raised when a SQL query violates read-only AST guardrails."""
+
+
+_FORBIDDEN_NODE_NAMES = (
+    "Insert",
+    "Update",
+    "Delete",
+    "Drop",
+    "Create",
+    "Alter",
+    "Command",
+    "Pragma",
+    "Attach",
+    "Detach",
+    "Merge",
+    "Set",
+    "Use",
+    "Transaction",
+    "Commit",
+    "Rollback",
+    "LoadData",
+    "Copy",
+    "Cache",
+    "Grant",
+    "Revoke",
+    "Replace",
+    "TruncateTable",
+)
+
+_FORBIDDEN_NODE_TYPES: tuple[type[exp.Expression], ...] = tuple(
+    node_cls
+    for name in _FORBIDDEN_NODE_NAMES
+    if (node_cls := getattr(exp, name, None)) is not None and isinstance(node_cls, type)
+)
+
+_ALLOWED_ROOT_TYPES: tuple[type[exp.Expression], ...] = tuple(
+    node_cls
+    for name in ("Select", "Union", "Intersect", "Except")
+    if (node_cls := getattr(exp, name, None)) is not None and isinstance(node_cls, type)
+)
+
+_FORBIDDEN_SQLITE_FUNCTIONS = frozenset(
+    {
+        "load_extension",
+        "writefile",
+        "edit",
+        "fts3_tokenizer",
+        "readfile",
+    }
+)
+
+
+def _extract_function_name(node: exp.Expression) -> str | None:
+    if isinstance(node, exp.Anonymous):
+        return (node.name or "").strip().lower()
+    if isinstance(node, exp.Func):
+        sql_name = getattr(node, "sql_name", None)
+        if callable(sql_name):
+            return str(sql_name()).strip().lower()
+        return type(node).__name__.strip().lower()
+    return None
+
+
+def _clamp_limit(root: exp.Expression, max_rows: int) -> exp.Expression:
+    limit_node = root.args.get("limit")
+    if limit_node is None:
+        return root.limit(max_rows)
+
+    limit_expr = getattr(limit_node, "expression", None)
+    if isinstance(limit_expr, exp.Literal) and not limit_expr.is_string:
+        try:
+            requested = int(limit_expr.this)
+            if 0 <= requested <= max_rows:
+                return root
+        except (TypeError, ValueError):
+            pass
+
+    return root.limit(max_rows)
+
+
+def validate_and_rewrite_sql(sql: str, dialect: str = "sqlite", max_rows: int = 100) -> str:
+    """Validate SQL against read-only AST rules and enforce an outer LIMIT."""
+    if not isinstance(sql, str) or not sql.strip():
+        raise SQLGuardrailError("SQL query must be a non-empty string.")
+
+    try:
+        parsed_list = sqlglot.parse(sql, read=dialect)
+    except ParseError as exc:
+        raise SQLGuardrailError(f"Invalid SQL syntax: {exc}") from exc
+
+    statements = [stmt for stmt in parsed_list if stmt is not None]
+    if len(statements) == 0:
+        raise SQLGuardrailError("SQL query contains no executable statement.")
+    if len(statements) > 1:
+        raise SQLGuardrailError("Multiple SQL statements are not allowed.")
+
+    root = statements[0]
+    if not isinstance(root, _ALLOWED_ROOT_TYPES):
+        raise SQLGuardrailError(
+            f"Only SELECT/UNION queries are permitted; got {type(root).__name__}."
+        )
+
+    for node in root.walk():
+        if isinstance(node, _FORBIDDEN_NODE_TYPES):
+            raise SQLGuardrailError(
+                f"Forbidden SQL operation detected: {type(node).__name__}."
+            )
+        func_name = _extract_function_name(node)
+        if func_name and func_name in _FORBIDDEN_SQLITE_FUNCTIONS:
+            raise SQLGuardrailError(f"Forbidden SQL function detected: {func_name}.")
+
+    bounded = _clamp_limit(root, max_rows=max_rows)
+    return bounded.sql(dialect=dialect)
