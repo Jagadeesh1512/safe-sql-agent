@@ -1,0 +1,12 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.12
+sqlglot>=25.0.0
+smolagents>=1.9.0
+litellm>=1.55.0
+huggingface_hub>=0.27.0
+psycopg[binary]>=3.2.0
+pydantic-settings>=2.6.0
+python-dotenv>=1.0.1
+pytest>=8.3.0
+httpx>=0.28.0
