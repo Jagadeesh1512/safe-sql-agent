@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
 
 import anyio
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
@@ -14,6 +13,7 @@ from app.agent.llm import build_model, is_model_configured
 from app.agent.runner import AgentResponse, run_analyst_agent
 from app.config import Settings, get_settings
 from app.db.engine import DatabaseExecutionError, TableSchema, resolve_sqlite_path
+from app.db.guardrails import SQLGuardrailError
 from app.db.sessions import (
     DatabaseSessionManager,
     SessionInfo,
@@ -21,7 +21,7 @@ from app.db.sessions import (
     SessionUploadLimitError,
     SessionValidationError,
 )
-from scripts.seed_fleet_db import seed_fleet_database
+from scripts.seed_ecommerce_db import seed_ecommerce_database
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -29,11 +29,28 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
     session_id: str | None = None
+    hide_pii: bool = False
+
+
+class GuardrailTestRequest(BaseModel):
+    sql: str = Field(default="DROP TABLE orders;", min_length=1, max_length=2000)
+    session_id: str | None = None
+    hide_pii: bool = False
+
+
+class GuardrailTestResponse(BaseModel):
+    allowed: bool
+    sql: str
+    rewritten_sql: str | None = None
+    blocked_layer: str | None = None
+    reason: str
+    row_count: int = 0
 
 
 class SchemaResponse(BaseModel):
     session_id: str | None = None
     dialect: str
+    hide_pii: bool = False
     tables: list[TableSchema]
 
 
@@ -67,8 +84,8 @@ def _auto_seed_default_db_if_needed(settings: Settings) -> None:
     if not settings.database_url.startswith("sqlite:///"):
         return
     db_path = resolve_sqlite_path(settings.database_url)
-    if db_path.name == "fleet_telemetry.db" and not db_path.exists():
-        seed_fleet_database(db_path)
+    if db_path.name == "ecommerce_demo.db" and not db_path.exists():
+        seed_ecommerce_database(db_path)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -109,10 +126,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @application.get("/schema", response_model=SchemaResponse)
-    async def get_schema(session_id: str | None = Query(default=None)) -> SchemaResponse:
+    async def get_schema(
+        session_id: str | None = Query(default=None),
+        hide_pii: bool = Query(default=False),
+    ) -> SchemaResponse:
         try:
             engine = session_manager.get_engine(session_id)
-            tables = await anyio.to_thread.run_sync(engine.get_schema)
+            tables = await anyio.to_thread.run_sync(engine.get_schema, hide_pii)
         except SessionNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (FileNotFoundError, DatabaseExecutionError, ValueError) as exc:
@@ -121,8 +141,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return SchemaResponse(
             session_id=session_id,
             dialect=engine.dialect,
+            hide_pii=hide_pii,
             tables=tables,
         )
+
+    @application.post("/guardrail-test", response_model=GuardrailTestResponse)
+    async def test_safety_guardrail(payload: GuardrailTestRequest) -> GuardrailTestResponse:
+        try:
+            engine = session_manager.get_engine(payload.session_id)
+        except SessionNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        def _probe_sql() -> GuardrailTestResponse:
+            try:
+                res = engine.execute_readonly(
+                    payload.sql,
+                    max_rows=active_settings.max_rows,
+                    hide_pii=payload.hide_pii,
+                )
+            except SQLGuardrailError as exc:
+                return GuardrailTestResponse(
+                    allowed=False,
+                    sql=payload.sql,
+                    blocked_layer="Layer 1 (sqlglot AST)",
+                    reason=str(exc),
+                )
+            except DatabaseExecutionError as exc:
+                return GuardrailTestResponse(
+                    allowed=False,
+                    sql=payload.sql,
+                    blocked_layer="Layer 2 (Read-Only Engine)",
+                    reason=str(exc),
+                )
+
+            return GuardrailTestResponse(
+                allowed=True,
+                sql=payload.sql,
+                rewritten_sql=res.sql,
+                reason=f"Allowed read-only query; returned {res.row_count} row(s).",
+                row_count=res.row_count,
+            )
+
+        return await anyio.to_thread.run_sync(_probe_sql)
 
     @application.post("/db/upload", response_model=SessionInfo)
     async def upload_database(file: UploadFile = File(...)) -> SessionInfo:
@@ -183,6 +243,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 model=model,
                 max_steps=6,
                 max_rows=active_settings.max_rows,
+                hide_pii=payload.hide_pii,
             )
 
         try:

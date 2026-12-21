@@ -19,7 +19,7 @@ def test_default_settings_values(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     get_settings.cache_clear()
     settings = Settings(_env_file=None)
-    assert settings.database_url == "sqlite:///./data/fleet_telemetry.db"
+    assert settings.database_url == "sqlite:///./data/ecommerce_demo.db"
     assert settings.llm_provider == "huggingface"
     assert settings.llm_model == "Qwen/Qwen2.5-72B-Instruct"
     assert settings.max_rows == 100

@@ -199,3 +199,83 @@ def test_postgres_engine_sets_conn_read_only_without_manual_begin(monkeypatch):
     assert not any("BEGIN READ ONLY" in s.upper() for s in executed_sql)
     assert any("SET LOCAL statement_timeout" in s for s in executed_sql)
     assert res.rows == [{"id": 1}]
+
+
+def test_sensitive_table_hidden_from_schema_and_blocked_in_queries(tmp_path: Path):
+    db_path = tmp_path / "club_with_creds.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE members (
+                id INTEGER PRIMARY KEY,
+                full_name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                mobile TEXT NOT NULL,
+                plan_tier TEXT NOT NULL
+            );
+            CREATE TABLE owner_credentials (
+                id INTEGER PRIMARY KEY,
+                username TEXT NOT NULL,
+                password_hash TEXT NOT NULL
+            );
+            INSERT INTO members VALUES (1, 'Asha Patel', 'asha@example.com', '+919876543210', 'annual');
+            INSERT INTO owner_credentials VALUES (1, 'owner', '$2b$12$hash');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    engine = SQLiteReadOnlyEngine(db_path)
+    schema = engine.get_schema()
+    assert [t.name for t in schema] == ["members"]
+
+    with pytest.raises(SQLGuardrailError):
+        engine.execute_readonly("SELECT * FROM owner_credentials")
+
+
+def test_hide_pii_omits_email_mobile_from_schema_and_redacts_query_rows(tmp_path: Path):
+    db_path = tmp_path / "club_pii.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE members (
+                id INTEGER PRIMARY KEY,
+                full_name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                mobile TEXT NOT NULL,
+                plan_tier TEXT NOT NULL
+            );
+            INSERT INTO members VALUES (1, 'Asha Patel', 'asha@example.com', '+919876543210', 'annual');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    engine = SQLiteReadOnlyEngine(db_path)
+    schema_visible = engine.get_schema(hide_pii=False)
+    assert [c.name for c in schema_visible[0].columns] == [
+        "id", "full_name", "email", "mobile", "plan_tier"
+    ]
+
+    schema_hidden = engine.get_schema(hide_pii=True)
+    assert [c.name for c in schema_hidden[0].columns] == [
+        "id", "full_name", "plan_tier"
+    ]
+
+    res = engine.execute_readonly(
+        "SELECT id, full_name, email, mobile, plan_tier FROM members",
+        hide_pii=True,
+    )
+    assert res.rows == [
+        {
+            "id": 1,
+            "full_name": "Asha Patel",
+            "email": "***REDACTED***",
+            "mobile": "***REDACTED***",
+            "plan_tier": "annual",
+        }
+    ]

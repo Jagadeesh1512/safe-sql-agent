@@ -204,3 +204,18 @@ class TestBlockedQueries:
     def test_postgres_locking_and_select_into_rejected(self, sql):
         with pytest.raises(SQLGuardrailError):
             validate_and_rewrite_sql(sql, dialect="postgres")
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM owner_credentials",
+            "SELECT username, password_hash FROM main.owner_credentials",
+            "SELECT * FROM (SELECT * FROM owner_credentials) sub",
+            "WITH creds AS (SELECT * FROM owner_credentials) SELECT * FROM creds",
+            "SELECT * FROM user_credentials",
+            "SELECT * FROM api_keys",
+        ],
+    )
+    def test_blocked_sensitive_tables_rejected(self, sql):
+        with pytest.raises(SQLGuardrailError, match="(?i)restricted|blocked|sensitive"):
+            validate_and_rewrite_sql(sql)

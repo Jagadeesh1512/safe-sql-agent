@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
@@ -71,6 +73,16 @@ _FORBIDDEN_FUNCTIONS = frozenset(
     }
 )
 
+DEFAULT_BLOCKED_TABLES = frozenset(
+    {
+        "owner_credentials",
+        "user_credentials",
+        "credentials",
+        "secrets",
+        "api_keys",
+    }
+)
+
 
 def _extract_function_name(node: exp.Expression) -> str | None:
     if isinstance(node, exp.Anonymous):
@@ -100,10 +112,21 @@ def _clamp_limit(root: exp.Expression, max_rows: int) -> exp.Expression:
     return root.limit(max_rows)
 
 
-def validate_and_rewrite_sql(sql: str, dialect: str = "sqlite", max_rows: int = 100) -> str:
+def validate_and_rewrite_sql(
+    sql: str,
+    dialect: str = "sqlite",
+    max_rows: int = 100,
+    blocked_tables: Iterable[str] | None = None,
+) -> str:
     """Validate SQL against read-only AST rules and enforce an outer LIMIT."""
     if not isinstance(sql, str) or not sql.strip():
         raise SQLGuardrailError("SQL query must be a non-empty string.")
+
+    active_blocked_tables = (
+        frozenset(t.strip().lower() for t in blocked_tables if t and t.strip())
+        if blocked_tables is not None
+        else DEFAULT_BLOCKED_TABLES
+    )
 
     try:
         parsed_list = sqlglot.parse(sql, read=dialect)
@@ -136,6 +159,10 @@ def validate_and_rewrite_sql(sql: str, dialect: str = "sqlite", max_rows: int = 
             if table_name.startswith("pragma_"):
                 raise SQLGuardrailError(
                     f"Forbidden SQLite PRAGMA table function detected: {table_name}."
+                )
+            if table_name in active_blocked_tables:
+                raise SQLGuardrailError(
+                    f"Access to restricted sensitive table '{table_name}' is blocked."
                 )
         func_name = _extract_function_name(node)
         if func_name and (

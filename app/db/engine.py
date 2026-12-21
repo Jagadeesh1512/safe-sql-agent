@@ -8,7 +8,26 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from app.db.guardrails import validate_and_rewrite_sql
+from app.db.guardrails import DEFAULT_BLOCKED_TABLES, validate_and_rewrite_sql
+
+PII_COLUMN_NAMES = frozenset(
+    {
+        "email",
+        "email_address",
+        "mobile",
+        "mobile_number",
+        "phone",
+        "phone_number",
+    }
+)
+
+
+def is_pii_column(col_name: str) -> bool:
+    """Return True if a column name represents email/mobile PII."""
+    normalized = (col_name or "").strip().lower()
+    return normalized in PII_COLUMN_NAMES or normalized.endswith(
+        ("_email", "_mobile", "_phone")
+    )
 
 
 class DatabaseExecutionError(RuntimeError):
@@ -62,11 +81,16 @@ class DatabaseEngine(ABC):
     dialect: str
 
     @abstractmethod
-    def get_schema(self) -> list[TableSchema]:
+    def get_schema(self, hide_pii: bool = False) -> list[TableSchema]:
         """Inspect and return table schemas for the active database."""
 
     @abstractmethod
-    def execute_readonly(self, sql: str, max_rows: int = 100) -> QueryResult:
+    def execute_readonly(
+        self,
+        sql: str,
+        max_rows: int = 100,
+        hide_pii: bool = False,
+    ) -> QueryResult:
         """Validate SQL and execute it strictly read-only."""
 
 
@@ -91,7 +115,7 @@ class SQLiteReadOnlyEngine(DatabaseEngine):
             raise
         return conn
 
-    def get_schema(self) -> list[TableSchema]:
+    def get_schema(self, hide_pii: bool = False) -> list[TableSchema]:
         conn = self._connect()
         try:
             tables_cur = conn.execute(
@@ -102,7 +126,11 @@ class SQLiteReadOnlyEngine(DatabaseEngine):
                 ORDER BY name
                 """
             )
-            table_names = [row[0] for row in tables_cur.fetchall()]
+            table_names = [
+                row[0]
+                for row in tables_cur.fetchall()
+                if row[0].strip().lower() not in DEFAULT_BLOCKED_TABLES
+            ]
             schemas: list[TableSchema] = []
 
             for table_name in table_names:
@@ -116,6 +144,7 @@ class SQLiteReadOnlyEngine(DatabaseEngine):
                         primary_key=bool(row[5]),
                     )
                     for row in cols_cur.fetchall()
+                    if not (hide_pii and is_pii_column(row[1]))
                 ]
 
                 fk_cur = conn.execute(f"PRAGMA foreign_key_list({q_table});")
@@ -126,6 +155,7 @@ class SQLiteReadOnlyEngine(DatabaseEngine):
                         to_column=row[4],
                     )
                     for row in fk_cur.fetchall()
+                    if row[2].strip().lower() not in DEFAULT_BLOCKED_TABLES
                 ]
 
                 count_row = conn.execute(f"SELECT COUNT(*) FROM {q_table};").fetchone()
@@ -146,7 +176,12 @@ class SQLiteReadOnlyEngine(DatabaseEngine):
         finally:
             conn.close()
 
-    def execute_readonly(self, sql: str, max_rows: int = 100) -> QueryResult:
+    def execute_readonly(
+        self,
+        sql: str,
+        max_rows: int = 100,
+        hide_pii: bool = False,
+    ) -> QueryResult:
         safe_sql = validate_and_rewrite_sql(sql, dialect=self.dialect, max_rows=max_rows)
         conn = self._connect()
         start = time.monotonic()
@@ -161,8 +196,12 @@ class SQLiteReadOnlyEngine(DatabaseEngine):
             cursor = conn.execute(safe_sql)
             columns = [desc[0] for desc in (cursor.description or [])]
             raw_rows = cursor.fetchmany(max_rows)
+            pii_flags = [hide_pii and is_pii_column(col) for col in columns]
             rows = [
-                {col: _sanitize_cell(val) for col, val in zip(columns, row)}
+                {
+                    col: ("***REDACTED***" if is_pii else _sanitize_cell(val))
+                    for col, val, is_pii in zip(columns, row, pii_flags)
+                }
                 for row in raw_rows
             ]
             elapsed_ms = round((time.monotonic() - start) * 1000.0, 2)
@@ -196,7 +235,7 @@ class PostgresReadOnlyEngine(DatabaseEngine):
         self.dsn = dsn
         self.query_timeout_seconds = query_timeout_seconds
 
-    def get_schema(self) -> list[TableSchema]:
+    def get_schema(self, hide_pii: bool = False) -> list[TableSchema]:
         import psycopg
 
         timeout_ms = max(100, int(self.query_timeout_seconds * 1000))
@@ -213,7 +252,11 @@ class PostgresReadOnlyEngine(DatabaseEngine):
                         ORDER BY table_name
                         """
                     )
-                    table_names = [row[0] for row in cur.fetchall()]
+                    table_names = [
+                        row[0]
+                        for row in cur.fetchall()
+                        if row[0].strip().lower() not in DEFAULT_BLOCKED_TABLES
+                    ]
 
                     cur.execute(
                         """
@@ -275,6 +318,7 @@ class PostgresReadOnlyEngine(DatabaseEngine):
                                 primary_key=(table_name, row[0]) in pk_pairs,
                             )
                             for row in cur.fetchall()
+                            if not (hide_pii and is_pii_column(row[0]))
                         ]
                         cur.execute(
                             "SELECT GREATEST(reltuples::bigint, 0) FROM pg_class WHERE relname = %s",
@@ -294,7 +338,12 @@ class PostgresReadOnlyEngine(DatabaseEngine):
             finally:
                 conn.rollback()
 
-    def execute_readonly(self, sql: str, max_rows: int = 100) -> QueryResult:
+    def execute_readonly(
+        self,
+        sql: str,
+        max_rows: int = 100,
+        hide_pii: bool = False,
+    ) -> QueryResult:
         import psycopg
 
         safe_sql = validate_and_rewrite_sql(sql, dialect=self.dialect, max_rows=max_rows)
@@ -308,8 +357,12 @@ class PostgresReadOnlyEngine(DatabaseEngine):
                     cur.execute(safe_sql)
                     columns = [desc.name for desc in (cur.description or [])]
                     raw_rows = cur.fetchmany(max_rows)
+                    pii_flags = [hide_pii and is_pii_column(col) for col in columns]
                     rows = [
-                        {col: _sanitize_cell(val) for col, val in zip(columns, row)}
+                        {
+                            col: ("***REDACTED***" if is_pii else _sanitize_cell(val))
+                            for col, val, is_pii in zip(columns, row, pii_flags)
+                        }
                         for row in raw_rows
                     ]
                     elapsed_ms = round((time.monotonic() - start) * 1000.0, 2)

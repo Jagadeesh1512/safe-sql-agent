@@ -418,3 +418,38 @@ Run:
 git add Dockerfile README.md
 git commit -m "docs: add Dockerfile for Hugging Face Spaces and project README"
 ```
+
+
+---
+
+## Addendum: E-Commerce Orders Default Dataset, Sensitive Table Blocking, PII Toggle & Guardrail Demo
+
+### Delta Scope
+1. **Default Database (`data/ecommerce_demo.db`):**
+   - Replace `scripts/seed_fleet_db.py` / `data/fleet_telemetry.db` with `scripts/seed_ecommerce_db.py` / `data/ecommerce_demo.db` (default `DATABASE_URL=sqlite:///./data/ecommerce_demo.db`).
+   - Tables (`random.Random(42)` deterministic across 6 months):
+     - `customers` (200 rows): `id`, `full_name`, `email`, `city`, `state`, `signup_date`, `segment` (`'New'`, `'Regular'`, `'VIP'`)
+     - `products` (40 rows): `id`, `sku`, `name`, `category` (`'Electronics'`, `'Apparel'`, `'Home'`, `'Fitness'`, `'Accessories'`), `unit_price`, `cost_price`, `stock_qty`
+     - `orders` (3,000 rows): `id`, `customer_id`, `product_id`, `quantity`, `unit_price`, `discount_amount`, `total_amount`, `payment_mode` (`'UPI'`, `'Card'`, `'COD'`, `'NetBanking'`), `order_status` (`'Delivered'`, `'Shipped'`, `'Processing'`, `'Cancelled'`, `'Returned'`), `ordered_at`
+     - `returns` (350 rows): `id`, `order_id`, `reason` (`'Defective'`, `'Wrong Size'`, `'Late Delivery'`, `'Changed Mind'`, `'Damaged'`), `refund_amount`, `refund_status` (`'Processed'`, `'Pending'`, `'Rejected'`), `returned_at`
+2. **Sensitive Table Blocking (`owner_credentials` + configurable `blocked_tables`):**
+   - `app/db/guardrails.py`: `validate_and_rewrite_sql(..., blocked_tables: Iterable[str] = DEFAULT_BLOCKED_TABLES)` blocks any `exp.Table` whose name (case-insensitive) matches `owner_credentials` (and default sensitive names: `owner_credentials`, `user_credentials`, `credentials`, `secrets`, `api_keys`) — including schema-qualified references like `main.owner_credentials` or subqueries/CTEs.
+   - `app/db/engine.py`: `get_schema(..., hide_pii: bool = False)` excludes any table in `blocked_tables` from schema inspection so uploaded DBs like Club Manager's `club.db` never expose `owner_credentials`.
+3. **Optional "Hide PII columns (email/mobile)" Toggle:**
+   - `PII_COLUMN_NAMES = {"email", "mobile", "phone", "phone_number", "mobile_number"}` (plus suffix/exact match helper).
+   - `GET /schema?session_id=...&hide_pii=true|false` omits PII columns from returned `TableSchema.columns` when `hide_pii=True`.
+   - `POST /ask` accepts `hide_pii: bool = False`, passes `hide_pii` into `build_agent_tools` (`get_database_schema` omits PII columns and `run_safe_sql` redacts PII column values to `"***REDACTED***"` when `hide_pii=True`).
+4. **Live "Test Safety Guardrail" Demo Endpoint & UI (`POST /guardrail-test`):**
+   - Accepts `{ "sql": "DROP TABLE orders;", "session_id": "..." }` (defaults to `"DROP TABLE orders;"`), validates through Layer 1 (`validate_and_rewrite_sql`) without needing an LLM key, and returns `{ allowed: bool, blocked_layer: str | None, reason: str, sql: str, rewritten_sql: str | None }`.
+   - UI includes a **"Test Safety Guardrail"** button (alongside a preset/editable SQL input or quick `DROP TABLE orders;` demo trigger) showing the live blocked response.
+5. **Default Sample Prompts in UI:**
+   - `Which product categories generate the highest revenue and highest return rate?`
+   - `Show monthly revenue and order count over the last 6 months.`
+   - `What are the top 10 cities by total order value?`
+   - `Compare revenue and order count across payment modes (UPI, Card, COD, NetBanking).`
+
+### Delta Tasks
+- **Task 8:** Update `app/config.py`, `.env.example`, and create `scripts/seed_ecommerce_db.py` (removing `scripts/seed_fleet_db.py` / `tests/test_seed.py` fleet references) with deterministic tests in `tests/test_seed.py`.
+- **Task 9:** Add `blocked_tables` enforcement in `app/db/guardrails.py` & `app/db/engine.py`, and `hide_pii` filtering/redaction in `app/db/engine.py` & `app/agent/tools.py` & `app/agent/runner.py`, tested in `tests/test_guardrails.py`, `tests/test_engine.py`, and `tests/test_agent.py`.
+- **Task 10:** Update `app/main.py` (`_auto_seed_default_db_if_needed`, `hide_pii` query/body params, `POST /guardrail-test`) and `app/static/index.html` (E-Commerce branding, 4 sample prompts, `Hide PII columns (email/mobile)` toggle, and `Test Safety Guardrail` button + result card), tested in `tests/test_api.py`.
+- **Task 11:** Update `Dockerfile` and `README.md` for `ecommerce_demo.db`, run full `pytest`, restart live server, and verify in browser.

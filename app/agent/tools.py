@@ -16,13 +16,14 @@ def build_agent_tools(
     engine: DatabaseEngine,
     trace: TraceRecorder,
     max_rows: int = 100,
+    hide_pii: bool = False,
 ) -> list[Any]:
     """Create isolated per-request @tool closures bound to one DB engine and trace."""
 
     @tool
     def get_database_schema() -> str:
         """Inspect all tables, columns, primary keys, foreign keys, and row counts in the active database."""
-        tables = engine.get_schema()
+        tables = engine.get_schema(hide_pii=hide_pii)
         if not tables:
             return "No user tables found in the active database."
 
@@ -47,7 +48,7 @@ def build_agent_tools(
             sql: A single read-only SELECT, WITH...SELECT, or UNION query using valid table/column names.
         """
         try:
-            result = engine.execute_readonly(sql, max_rows=max_rows)
+            result = engine.execute_readonly(sql, max_rows=max_rows, hide_pii=hide_pii)
         except SQLGuardrailError as exc:
             return f"ERROR: SQL guardrail rejected query: {exc}"
         except DatabaseExecutionError as exc:

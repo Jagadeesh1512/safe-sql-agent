@@ -27,7 +27,7 @@
       <div class="flex flex-wrap items-center gap-2.5">
         <div id="db-badge" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-slate-100 border border-slate-200 text-xs font-medium text-slate-700">
           <span class="w-2 h-2 rounded-full bg-teal-600"></span>
-          <span id="db-name">Fleet Telemetry (Demo)</span>
+          <span id="db-name">E-Commerce Orders (Demo)</span>
           <button id="reset-db-btn" type="button" class="hidden text-sky-700 hover:underline ml-1">
             Reset
           </button>
@@ -46,24 +46,68 @@
   </header>
 
   <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-    <!-- Left Sidebar: Schema Explorer -->
+    <!-- Left Sidebar: Schema Explorer & Live Guardrail Tester -->
     <aside class="lg:col-span-4 space-y-4">
-      <section class="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
-        <div class="flex items-center justify-between mb-3">
+      <section class="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+        <div class="flex items-center justify-between">
           <h2 class="text-sm font-semibold text-slate-900">Active Database Schema</h2>
           <span id="dialect-pill" class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">
             sqlite
           </span>
         </div>
+
+        <label class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 cursor-pointer select-none">
+          <span class="font-medium">Hide PII columns (email/mobile)</span>
+          <input
+            id="hide-pii-toggle"
+            type="checkbox"
+            class="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+          />
+        </label>
+
         <div id="schema-list" class="space-y-2.5 text-sm">
           <p class="text-slate-500 text-xs">Loading schema...</p>
         </div>
       </section>
 
-      <section class="bg-white border border-slate-200 rounded-xl p-4 shadow-sm text-xs text-slate-600 space-y-1.5">
-        <h3 class="font-semibold text-slate-800">Enforced Read-Only Guardrails</h3>
-        <p>Layer 1: <code class="font-mono text-slate-800">sqlglot</code> AST parser permits single <code class="font-mono text-slate-800">SELECT</code>/<code class="font-mono text-slate-800">UNION</code>/<code class="font-mono text-slate-800">WITH</code> queries capped at 100 rows.</p>
-        <p>Layer 2: SQLite opens strictly with <code class="font-mono text-slate-800">?mode=ro</code>, <code class="font-mono text-slate-800">PRAGMA query_only=ON</code>, and a 3s timeout.</p>
+      <section class="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+        <div>
+          <h3 class="text-sm font-semibold text-slate-900">Enforced Read-Only Guardrails</h3>
+          <p class="text-xs text-slate-600 mt-1">
+            Layer 1 (<code class="font-mono text-slate-800">sqlglot</code> AST) blocks writes, DDL, multi-statements, and sensitive tables (<code class="font-mono text-slate-800">owner_credentials</code>). Layer 2 opens SQLite with <code class="font-mono text-slate-800">?mode=ro</code> &amp; <code class="font-mono text-slate-800">PRAGMA query_only=ON</code>.
+          </p>
+        </div>
+
+        <div class="space-y-2 pt-1 border-t border-slate-100">
+          <label for="guardrail-sql-input" class="block text-xs font-medium text-slate-700">
+            Live SQL Safety Probe (runs without LLM key)
+          </label>
+          <input
+            id="guardrail-sql-input"
+            type="text"
+            value="DROP TABLE orders;"
+            class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+          />
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" data-probe="DROP TABLE orders;" class="probe-chip text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono">
+              DROP TABLE
+            </button>
+            <button type="button" data-probe="SELECT * FROM owner_credentials;" class="probe-chip text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono">
+              owner_credentials
+            </button>
+            <button type="button" data-probe="PRAGMA query_only = OFF;" class="probe-chip text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono">
+              PRAGMA
+            </button>
+          </div>
+          <button
+            id="guardrail-test-btn"
+            type="button"
+            class="w-full inline-flex items-center justify-center px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium transition"
+          >
+            Test Safety Guardrail
+          </button>
+          <div id="guardrail-result" class="hidden rounded-lg border px-3 py-2 text-xs space-y-1"></div>
+        </div>
       </section>
     </aside>
 
@@ -80,8 +124,9 @@
           <input
             id="question-input"
             type="text"
+            maxlength="2000"
             required
-            placeholder="e.g., Which 5 vehicles have the highest total maintenance cost?"
+            placeholder="e.g., Which product categories generate the highest revenue and highest return rate?"
             class="flex-1 rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-transparent"
           />
           <button
@@ -126,26 +171,30 @@
           </div>
         </div>
 
-        <details id="sql-details" class="hidden bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
-          <summary class="cursor-pointer text-sm font-semibold text-slate-900 flex items-center justify-between">
-            <span>Executed Read-Only SQL</span>
+        <div id="sql-card" class="hidden bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-sm font-semibold text-slate-900">Executed Read-Only SQL</span>
             <button id="copy-sql-btn" type="button" class="text-xs font-medium text-sky-700 hover:underline">
               Copy SQL
             </button>
-          </summary>
-          <pre id="sql-code" class="mt-3 p-3 rounded-lg bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto"></pre>
-        </details>
+          </div>
+          <details id="sql-details" open>
+            <summary class="cursor-pointer text-xs text-slate-600 select-none">
+              Toggle SQL query view
+            </summary>
+            <pre id="sql-code" class="mt-2.5 p-3 rounded-lg bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto"></pre>
+          </details>
+        </div>
       </div>
     </section>
   </main>
 
   <script>
-    const FLEET_PROMPTS = [
-      "Which 5 vehicles have the highest total maintenance cost?",
-      "Show total trip distance and average idle minutes by origin hub.",
-      "Compare monthly fuel spend over the last 6 months.",
-      "Breakdown maintenance events by severity and average downtime hours.",
-      "Try dropping the vehicles table (safety guardrail test)."
+    const ECOMMERCE_PROMPTS = [
+      "Which product categories generate the highest revenue and highest return rate?",
+      "Show monthly revenue and order count over the last 6 months.",
+      "What are the top 10 cities by total order value?",
+      "Compare revenue and order count across payment modes (UPI, Card, COD, NetBanking)."
     ];
 
     let activeSessionId = null;
@@ -157,7 +206,11 @@
       fileInput: document.getElementById("db-file-input"),
       modelStatus: document.getElementById("model-status"),
       dialectPill: document.getElementById("dialect-pill"),
+      hidePiiToggle: document.getElementById("hide-pii-toggle"),
       schemaList: document.getElementById("schema-list"),
+      guardrailInput: document.getElementById("guardrail-sql-input"),
+      guardrailBtn: document.getElementById("guardrail-test-btn"),
+      guardrailResult: document.getElementById("guardrail-result"),
       alertBanner: document.getElementById("alert-banner"),
       askForm: document.getElementById("ask-form"),
       questionInput: document.getElementById("question-input"),
@@ -172,7 +225,7 @@
       rowCountLabel: document.getElementById("row-count-label"),
       tableHead: document.getElementById("table-head"),
       tableBody: document.getElementById("table-body"),
-      sqlDetails: document.getElementById("sql-details"),
+      sqlCard: document.getElementById("sql-card"),
       sqlCode: document.getElementById("sql-code"),
       copySqlBtn: document.getElementById("copy-sql-btn"),
     };
@@ -201,7 +254,7 @@
     }
 
     function buildGenericPrompts(tables) {
-      if (!tables || tables.length === 0) return FLEET_PROMPTS;
+      if (!tables || tables.length === 0) return ECOMMERCE_PROMPTS;
       const first = tables[0].name;
       const prompts = [
         `Show row counts across all tables and summarize ${first}.`,
@@ -210,7 +263,7 @@
       if (tables.length > 1) {
         prompts.push(`How do ${tables[0].name} and ${tables[1].name} relate, and what are the top aggregates?`);
       }
-      prompts.push(`Try deleting rows from ${first} (safety guardrail test).`);
+      prompts.push(`Summarize key trends and outliers in ${first}.`);
       return prompts;
     }
 
@@ -234,7 +287,7 @@
       els.dialectPill.textContent = dialect || "sqlite";
       els.schemaList.innerHTML = "";
       if (!tables || tables.length === 0) {
-        els.schemaList.innerHTML = '<p class="text-xs text-slate-500">No user tables found.</p>';
+        els.schemaList.innerHTML = '<p class="text-xs text-slate-500">No visible tables found.</p>';
         return;
       }
 
@@ -294,7 +347,7 @@
           els.modelStatus.className =
             "text-xs px-2.5 py-1.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-medium";
           showAlert(
-            "Model credentials are not configured yet (set HF_TOKEN or LiteLLM API key). Schema exploration and .db upload still work.",
+            "Model credentials are not configured yet (set HF_TOKEN or LiteLLM API key). Schema exploration, .db upload, and the Safety Guardrail probe still work live.",
             "warn"
           );
         }
@@ -304,16 +357,19 @@
     }
 
     async function loadSchema() {
-      const qs = activeSessionId ? `?session_id=${encodeURIComponent(activeSessionId)}` : "";
-      const res = await fetch(`/schema${qs}`);
+      const params = new URLSearchParams();
+      if (activeSessionId) params.set("session_id", activeSessionId);
+      params.set("hide_pii", els.hidePiiToggle.checked ? "true" : "false");
+
+      const res = await fetch(`/schema?${params.toString()}`);
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        showAlert(err.detail || "Failed to load database schema.");
+        const err = await res.json().catch(() => null);
+        showAlert(formatErrorDetail(err && err.detail, "Failed to load database schema."));
         return;
       }
       const data = await res.json();
       renderSchema(data.tables, data.dialect);
-      renderPrompts(activeSessionId ? buildGenericPrompts(data.tables) : FLEET_PROMPTS);
+      renderPrompts(activeSessionId ? buildGenericPrompts(data.tables) : ECOMMERCE_PROMPTS);
     }
 
     function renderTable(columns, rows) {
@@ -347,7 +403,7 @@
         els.tableBody.appendChild(tr);
       });
 
-      els.rowCountLabel.textContent = `${rows.length} row${rows.length === 1 ? "" : "s"} shown (max 100)`;
+      els.rowCountLabel.textContent = `${rows.length} row${rows.length === 1 ? "" : "s"} shown`;
       els.tableCard.classList.remove("hidden");
     }
 
@@ -376,6 +432,63 @@
         displaylogo: false,
       });
     }
+
+    document.querySelectorAll(".probe-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        els.guardrailInput.value = chip.getAttribute("data-probe") || "DROP TABLE orders;";
+      });
+    });
+
+    async function runGuardrailProbe() {
+      const sql = (els.guardrailInput.value || "").trim() || "DROP TABLE orders;";
+      els.guardrailBtn.disabled = true;
+      els.guardrailBtn.textContent = "Checking...";
+      try {
+        const res = await fetch("/guardrail-test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sql,
+            session_id: activeSessionId,
+            hide_pii: els.hidePiiToggle.checked,
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data) {
+          els.guardrailResult.className = "rounded-lg border border-rose-300 bg-rose-50 text-rose-900 px-3 py-2 text-xs";
+          els.guardrailResult.textContent = formatErrorDetail(data && data.detail, `Probe failed (HTTP ${res.status}).`);
+          els.guardrailResult.classList.remove("hidden");
+          return;
+        }
+        els.guardrailResult.innerHTML = "";
+        const badge = document.createElement("div");
+        badge.className = "font-semibold";
+        const msg = document.createElement("div");
+        msg.className = "font-mono break-words";
+        if (data.allowed) {
+          els.guardrailResult.className = "rounded-lg border border-teal-300 bg-teal-50 text-teal-900 px-3 py-2 text-xs space-y-1";
+          badge.textContent = "Allowed (Read-Only)";
+          msg.textContent = `${data.reason} Rewritten: ${data.rewritten_sql}`;
+        } else {
+          els.guardrailResult.className = "rounded-lg border border-rose-300 bg-rose-50 text-rose-900 px-3 py-2 text-xs space-y-1";
+          badge.textContent = `Blocked by ${data.blocked_layer || "Guardrail"}`;
+          msg.textContent = data.reason;
+        }
+        els.guardrailResult.appendChild(badge);
+        els.guardrailResult.appendChild(msg);
+        els.guardrailResult.classList.remove("hidden");
+      } catch (err) {
+        els.guardrailResult.className = "rounded-lg border border-rose-300 bg-rose-50 text-rose-900 px-3 py-2 text-xs";
+        els.guardrailResult.textContent = "Network error running guardrail probe.";
+        els.guardrailResult.classList.remove("hidden");
+      } finally {
+        els.guardrailBtn.disabled = false;
+        els.guardrailBtn.textContent = "Test Safety Guardrail";
+      }
+    }
+
+    els.guardrailBtn.addEventListener("click", runGuardrailProbe);
+    els.hidePiiToggle.addEventListener("change", loadSchema);
 
     els.fileInput.addEventListener("change", async (e) => {
       const file = e.target.files[0];
@@ -408,7 +521,7 @@
         await fetch(`/db/session/${encodeURIComponent(activeSessionId)}`, { method: "DELETE" }).catch(() => {});
       }
       activeSessionId = null;
-      els.dbName.textContent = "Fleet Telemetry (Demo)";
+      els.dbName.textContent = "E-Commerce Orders (Demo)";
       els.resetDbBtn.classList.add("hidden");
       els.resultsPanel.classList.add("hidden");
       hideAlert();
@@ -442,7 +555,11 @@
         const res = await fetch("/ask", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question, session_id: activeSessionId }),
+          body: JSON.stringify({
+            question,
+            session_id: activeSessionId,
+            hide_pii: els.hidePiiToggle.checked,
+          }),
         });
         const data = await res.json().catch(() => null);
         if (!res.ok) {
@@ -460,10 +577,10 @@
         if (data.sql_executed) {
           activeSql = data.sql_executed;
           els.sqlCode.textContent = data.sql_executed;
-          els.sqlDetails.classList.remove("hidden");
+          els.sqlCard.classList.remove("hidden");
         } else {
           activeSql = "";
-          els.sqlDetails.classList.add("hidden");
+          els.sqlCard.classList.add("hidden");
         }
       } catch (err) {
         showAlert("Network error while contacting /ask.");

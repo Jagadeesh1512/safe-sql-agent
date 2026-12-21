@@ -17,7 +17,7 @@ COPY scripts ./scripts
 COPY .env.example ./.env.example
 
 RUN mkdir -p /app/data /app/tmp_sessions \
-    && python -m scripts.seed_fleet_db \
+    && python -m scripts.seed_ecommerce_db \
     && chown -R appuser:appuser /app
 
 USER appuser

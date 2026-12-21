@@ -243,3 +243,38 @@ def test_run_analyst_agent_uses_tool_calling_agent_and_returns_trace(sample_engi
     assert resp.chart_spec is not None
     assert resp.steps_used >= 3
     assert resp.duration_ms >= 0.0
+
+
+def test_agent_tools_respect_hide_pii_flag(tmp_path: Path):
+    db_path = tmp_path / "pii_agent.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE customers (
+                id INTEGER PRIMARY KEY,
+                full_name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                mobile TEXT NOT NULL
+            );
+            INSERT INTO customers VALUES (1, 'Asha Patel', 'asha@example.com', '9876543210');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    engine = SQLiteReadOnlyEngine(db_path)
+    trace = TraceRecorder()
+    tools = {t.name: t for t in build_agent_tools(engine, trace, max_rows=100, hide_pii=True)}
+
+    schema_text = tools["get_database_schema"]()
+    assert "full_name" in schema_text
+    assert "email" not in schema_text.lower()
+    assert "mobile" not in schema_text.lower()
+
+    sql_out = tools["run_safe_sql"]("SELECT id, full_name, email, mobile FROM customers")
+    assert "asha@example.com" not in sql_out
+    assert "9876543210" not in sql_out
+    assert "***REDACTED***" in sql_out
+    assert trace.rows[0]["email"] == "***REDACTED***"

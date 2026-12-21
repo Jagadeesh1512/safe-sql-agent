@@ -37,11 +37,17 @@ def run_analyst_agent(
     model: Any,
     max_steps: int = 6,
     max_rows: int = 100,
+    hide_pii: bool = False,
 ) -> AgentResponse:
     """Run an isolated per-request ToolCallingAgent against the active database engine."""
     start = time.monotonic()
     trace = TraceRecorder()
-    tools = build_agent_tools(engine=engine, trace=trace, max_rows=max_rows)
+    tools = build_agent_tools(
+        engine=engine,
+        trace=trace,
+        max_rows=max_rows,
+        hide_pii=hide_pii,
+    )
     agent = ToolCallingAgent(
         tools=tools,
         model=model,
