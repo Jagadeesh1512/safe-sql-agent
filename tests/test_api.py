@@ -21,7 +21,9 @@ def _make_sqlite_bytes(tmp_path: Path, sql: str, name: str = "club_upload.db") -
 
 
 @pytest.fixture()
-def unconfigured_client(tmp_path: Path):
+def unconfigured_client(tmp_path: Path, monkeypatch):
+    for key in ("LLM_PROVIDER", "LLM_MODEL", "HF_TOKEN", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
     db_path = tmp_path / "ecommerce_demo.db"
     settings = Settings(
         _env_file=None,

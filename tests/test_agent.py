@@ -79,7 +79,10 @@ class FakeToolModel(Model):
         return resp
 
 
-def test_is_model_configured_for_huggingface_and_litellm():
+def test_is_model_configured_for_huggingface_and_litellm(monkeypatch):
+    for key in ("LLM_PROVIDER", "LLM_MODEL", "HF_TOKEN", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
     hf_unconfigured = Settings(_env_file=None, llm_provider="huggingface", hf_token=None)
     assert is_model_configured(hf_unconfigured) is False
 
@@ -278,3 +281,54 @@ def test_agent_tools_respect_hide_pii_flag(tmp_path: Path):
     assert "9876543210" not in sql_out
     assert "***REDACTED***" in sql_out
     assert trace.rows[0]["email"] == "***REDACTED***"
+
+
+def test_litellm_model_retries_on_503_and_falls_back_for_gemini(monkeypatch):
+    import litellm
+
+    settings = Settings(
+        _env_file=None,
+        llm_provider="litellm",
+        llm_model="gemini/gemini-2.5-flash",
+        gemini_api_key="gem_test_123",
+    )
+    model = build_model(settings)
+
+    calls: list[str] = []
+
+    class FakeMsg:
+        role = "assistant"
+        content = "Done."
+        tool_calls = None
+
+    class FakeChoice:
+        message = FakeMsg()
+
+    class FakeUsage:
+        prompt_tokens = 10
+        completion_tokens = 5
+
+    class FakeResp:
+        choices = [FakeChoice()]
+        usage = FakeUsage()
+
+    def fake_completion(**kwargs):
+        calls.append(kwargs["model"])
+        if len(calls) <= 2:
+            raise litellm.ServiceUnavailableError(
+                message="high demand",
+                llm_provider="gemini",
+                model=kwargs["model"],
+            )
+        return FakeResp()
+
+    monkeypatch.setattr(model.client, "completion", fake_completion)
+    monkeypatch.setattr("app.agent.llm.time.sleep", lambda _s: None)
+
+    out = model.generate([{"role": "user", "content": "hi"}])
+    assert out.content == "Done."
+    assert calls == [
+        "gemini/gemini-2.5-flash",
+        "gemini/gemini-2.5-flash",
+        "gemini/gemini-2.5-flash-lite",
+    ]

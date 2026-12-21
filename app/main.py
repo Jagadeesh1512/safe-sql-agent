@@ -249,6 +249,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             return await anyio.to_thread.run_sync(_execute_agent)
         except Exception as exc:  # noqa: BLE001 - surface clean upstream LLM/agent errors
+            msg = str(exc)
+            if "ServiceUnavailableError" in msg or "UNAVAILABLE" in msg or '"code": 503' in msg:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Upstream LLM provider is temporarily overloaded (503). Please retry in a few seconds.",
+                ) from exc
             raise HTTPException(
                 status_code=502,
                 detail=f"Analyst agent failed to complete request: {exc}",
