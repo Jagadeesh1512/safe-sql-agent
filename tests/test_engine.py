@@ -1,0 +1,122 @@
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from app.db.engine import (
+    DatabaseExecutionError,
+    SQLiteReadOnlyEngine,
+    create_engine_for_url,
+)
+from app.db.guardrails import SQLGuardrailError
+
+
+@pytest.fixture()
+def club_like_db(tmp_path: Path) -> Path:
+    db_path = tmp_path / "club_test.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE members (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                full_name TEXT NOT NULL,
+                plan_tier TEXT NOT NULL,
+                status TEXT DEFAULT 'active'
+            );
+            CREATE TABLE payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                member_id INTEGER NOT NULL REFERENCES members(id),
+                amount_cents INTEGER NOT NULL,
+                paid_at TEXT NOT NULL
+            );
+            INSERT INTO members (full_name, plan_tier, status) VALUES
+                ('Asha Patel', 'annual', 'active'),
+                ('Liam Chen', 'monthly', 'active'),
+                ('Maya Rao', 'monthly', 'expired');
+            INSERT INTO payments (member_id, amount_cents, paid_at) VALUES
+                (1, 12000, '2026-01-10'),
+                (2, 1500, '2026-02-01');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return db_path
+
+
+def test_sqlite_schema_inspection_club_schema(club_like_db: Path):
+    engine = SQLiteReadOnlyEngine(club_like_db)
+    schema = engine.get_schema()
+    by_name = {table.name: table for table in schema}
+    assert set(by_name.keys()) == {"members", "payments"}
+
+    assert by_name["members"].row_count == 3
+    member_cols = {col.name: col for col in by_name["members"].columns}
+    assert member_cols["id"].primary_key is True
+    assert member_cols["full_name"].nullable is False
+
+    assert by_name["payments"].row_count == 2
+    assert len(by_name["payments"].foreign_keys) == 1
+    fk = by_name["payments"].foreign_keys[0]
+    assert fk.from_column == "member_id"
+    assert fk.to_table == "members"
+    assert fk.to_column == "id"
+
+
+def test_sqlite_readonly_executes_valid_select(club_like_db: Path):
+    engine = SQLiteReadOnlyEngine(club_like_db)
+    result = engine.execute_readonly(
+        "SELECT m.full_name, p.amount_cents FROM members m JOIN payments p ON p.member_id = m.id ORDER BY p.id"
+    )
+    assert result.columns == ["full_name", "amount_cents"]
+    assert result.row_count == 2
+    assert result.rows[0] == {"full_name": "Asha Patel", "amount_cents": 12000}
+    assert result.execution_ms >= 0.0
+    assert "LIMIT 100" in result.sql.upper()
+
+
+def test_sqlite_readonly_blocks_guardrail_violations(club_like_db: Path):
+    engine = SQLiteReadOnlyEngine(club_like_db)
+    with pytest.raises(SQLGuardrailError):
+        engine.execute_readonly("DELETE FROM members")
+
+
+def test_sqlite_mode_ro_physically_blocks_writes(club_like_db: Path):
+    engine = SQLiteReadOnlyEngine(club_like_db)
+    conn = engine._connect()
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute("INSERT INTO members (full_name, plan_tier) VALUES ('Eve', 'monthly')")
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute("CREATE TABLE pwn (id INT)")
+    finally:
+        conn.close()
+
+
+def test_sqlite_timeout_aborts_runaway_cross_join(tmp_path: Path):
+    db_path = tmp_path / "heavy.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("CREATE TABLE nums (n INTEGER)")
+        conn.executemany("INSERT INTO nums (n) VALUES (?)", [(i,) for i in range(1500)])
+        conn.commit()
+    finally:
+        conn.close()
+
+    engine = SQLiteReadOnlyEngine(db_path, query_timeout_seconds=0.05)
+    with pytest.raises(DatabaseExecutionError, match="(?i)timed out|interrupt"):
+        engine.execute_readonly(
+            "SELECT COUNT(*) AS cnt FROM nums a CROSS JOIN nums b CROSS JOIN nums c"
+        )
+
+
+def test_create_engine_for_url_sqlite_and_invalid_scheme(club_like_db: Path):
+    url = f"sqlite:///{club_like_db.as_posix()}"
+    engine = create_engine_for_url(url, query_timeout_seconds=2.5)
+    assert isinstance(engine, SQLiteReadOnlyEngine)
+    assert engine.dialect == "sqlite"
+
+    with pytest.raises(ValueError, match="Unsupported DATABASE_URL"):
+        create_engine_for_url("mysql://user:pass@localhost/db")
