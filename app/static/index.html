@@ -360,6 +360,16 @@
       return prompts.slice(0, 4);
     }
 
+    function isEcommerceDemoSchema(tables) {
+      const names = new Set((tables || []).map((t) => (t.name || "").toLowerCase()));
+      return (
+        names.has("customers") &&
+        names.has("products") &&
+        names.has("orders") &&
+        names.has("returns")
+      );
+    }
+
     function updateGuardrailProbes(tables) {
       const dbKey = `${activeSessionId || "default"}:${(tables || []).map((t) => t.name).join(",")}`;
       if (dbKey === lastProbeDbKey) return;
@@ -486,7 +496,14 @@
       const data = await res.json();
       renderSchema(data.tables, data.dialect);
       updateGuardrailProbes(data.tables);
-      renderPrompts(activeSessionId ? buildGenericPrompts(data.tables) : ECOMMERCE_PROMPTS);
+      if (!activeSessionId && !isEcommerceDemoSchema(data.tables)) {
+        els.dbName.textContent = `Connected DB (${data.dialect || "sql"})`;
+      }
+      renderPrompts(
+        !activeSessionId && isEcommerceDemoSchema(data.tables)
+          ? ECOMMERCE_PROMPTS
+          : buildGenericPrompts(data.tables)
+      );
     }
 
     function renderTable(columns, rows) {
