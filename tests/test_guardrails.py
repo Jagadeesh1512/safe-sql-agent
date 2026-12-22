@@ -219,3 +219,24 @@ class TestBlockedQueries:
     def test_blocked_sensitive_tables_rejected(self, sql):
         with pytest.raises(SQLGuardrailError, match="(?i)restricted|blocked|sensitive"):
             validate_and_rewrite_sql(sql)
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT email AS contact FROM customers",
+            "SELECT SUBSTR(mobile, 1, 4) AS area FROM customers",
+            "SELECT c.phone_number FROM customers c",
+            "SELECT full_name FROM customers ORDER BY email",
+        ],
+    )
+    def test_hide_pii_blocks_explicit_and_aliased_pii_columns(self, sql):
+        with pytest.raises(SQLGuardrailError, match="(?i)pii"):
+            validate_and_rewrite_sql(sql, hide_pii=True)
+
+    def test_hide_pii_still_allows_select_star_and_non_pii_queries(self):
+        rewritten_star = validate_and_rewrite_sql("SELECT * FROM customers", hide_pii=True)
+        assert "LIMIT 100" in rewritten_star.upper()
+        rewritten_safe = validate_and_rewrite_sql(
+            "SELECT full_name, city FROM customers", hide_pii=True
+        )
+        assert "LIMIT 100" in rewritten_safe.upper()

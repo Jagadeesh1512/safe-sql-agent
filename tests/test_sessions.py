@@ -39,6 +39,9 @@ def test_default_session_returns_default_engine(tmp_path: Path):
     engine = mgr.get_engine(None)
     assert [t.name for t in engine.get_schema()] == ["items"]
 
+    with pytest.raises(SessionNotFoundError):
+        mgr.get_engine("")
+
 
 def test_upload_valid_sqlite_creates_isolated_session_and_lists_tables(tmp_path: Path):
     db_bytes = _make_sqlite_bytes(

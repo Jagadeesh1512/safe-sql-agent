@@ -98,13 +98,14 @@ class DatabaseSessionManager:
 
     def get_engine(self, session_id: str | None = None) -> DatabaseEngine:
         """Return a read-only engine for the default DB or an active upload session."""
-        if not session_id:
-            if self._default_engine is None:
-                self._default_engine = create_engine_for_url(
-                    self.settings.database_url,
-                    query_timeout_seconds=self.settings.query_timeout_seconds,
-                )
-            return self._default_engine
+        if session_id is None:
+            with self._lock:
+                if self._default_engine is None:
+                    self._default_engine = create_engine_for_url(
+                        self.settings.database_url,
+                        query_timeout_seconds=self.settings.query_timeout_seconds,
+                    )
+                return self._default_engine
 
         now = time.time()
         with self._lock:

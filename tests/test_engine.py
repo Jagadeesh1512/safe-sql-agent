@@ -267,7 +267,7 @@ def test_hide_pii_omits_email_mobile_from_schema_and_redacts_query_rows(tmp_path
     ]
 
     res = engine.execute_readonly(
-        "SELECT id, full_name, email, mobile, plan_tier FROM members",
+        "SELECT * FROM members",
         hide_pii=True,
     )
     assert res.rows == [
@@ -279,3 +279,80 @@ def test_hide_pii_omits_email_mobile_from_schema_and_redacts_query_rows(tmp_path
             "plan_tier": "annual",
         }
     ]
+
+    with pytest.raises(SQLGuardrailError, match="(?i)pii"):
+        engine.execute_readonly("SELECT email AS contact FROM members", hide_pii=True)
+
+
+def test_sqlite_get_schema_enforces_progress_timeout(tmp_path: Path):
+    db_path = tmp_path / "slow_schema.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            "\n".join(f"CREATE TABLE t_{i} (id INTEGER PRIMARY KEY, v TEXT);" for i in range(60))
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    engine = SQLiteReadOnlyEngine(db_path, query_timeout_seconds=-1.0)
+    with pytest.raises(DatabaseExecutionError, match="(?i)timed out"):
+        engine.get_schema()
+
+
+def test_postgres_get_schema_uses_table_name_join_and_public_pg_class(monkeypatch):
+    import psycopg
+    from app.db.engine import PostgresReadOnlyEngine
+
+    executed_sql: list[str] = []
+
+    class FakeCursor:
+        def __init__(self):
+            self._last_sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._last_sql = sql
+            executed_sql.append(sql)
+
+        def fetchall(self):
+            if "information_schema.tables" in self._last_sql:
+                return [("orders",)]
+            if "information_schema.columns" in self._last_sql:
+                return [("id", "integer", "NO")]
+            return []
+
+        def fetchone(self):
+            if "pg_class" in self._last_sql:
+                return (42,)
+            return None
+
+    class FakePgConn:
+        def __init__(self):
+            self.read_only = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return FakeCursor()
+
+        def rollback(self):
+            pass
+
+    monkeypatch.setattr(psycopg, "connect", lambda dsn: FakePgConn())
+    pg_engine = PostgresReadOnlyEngine("postgresql://user:pass@localhost/db")
+    schema = pg_engine.get_schema()
+    assert len(schema) == 1
+    assert schema[0].row_count == 42
+    joined_sql = "\n".join(executed_sql)
+    assert "tc.table_name = kcu.table_name" in joined_sql
+    assert "'public'::regnamespace" in joined_sql

@@ -83,6 +83,25 @@ DEFAULT_BLOCKED_TABLES = frozenset(
     }
 )
 
+PII_COLUMN_NAMES = frozenset(
+    {
+        "email",
+        "email_address",
+        "mobile",
+        "mobile_number",
+        "phone",
+        "phone_number",
+    }
+)
+
+
+def is_pii_column(col_name: str) -> bool:
+    """Return True if a column name represents email/mobile PII."""
+    normalized = (col_name or "").strip().lower()
+    return normalized in PII_COLUMN_NAMES or normalized.endswith(
+        ("_email", "_mobile", "_phone")
+    )
+
 
 def _extract_function_name(node: exp.Expression) -> str | None:
     if isinstance(node, exp.Anonymous):
@@ -117,6 +136,7 @@ def validate_and_rewrite_sql(
     dialect: str = "sqlite",
     max_rows: int = 100,
     blocked_tables: Iterable[str] | None = None,
+    hide_pii: bool = False,
 ) -> str:
     """Validate SQL against read-only AST rules and enforce an outer LIMIT."""
     if not isinstance(sql, str) or not sql.strip():
@@ -163,6 +183,12 @@ def validate_and_rewrite_sql(
             if table_name in active_blocked_tables:
                 raise SQLGuardrailError(
                     f"Access to restricted sensitive table '{table_name}' is blocked."
+                )
+        if hide_pii and isinstance(node, exp.Column):
+            col_name = (node.name or "").strip()
+            if col_name and is_pii_column(col_name):
+                raise SQLGuardrailError(
+                    f"Access to PII column '{col_name}' is blocked while Hide PII mode is enabled."
                 )
         func_name = _extract_function_name(node)
         if func_name and (

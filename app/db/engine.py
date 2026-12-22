@@ -8,26 +8,12 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from app.db.guardrails import DEFAULT_BLOCKED_TABLES, validate_and_rewrite_sql
-
-PII_COLUMN_NAMES = frozenset(
-    {
-        "email",
-        "email_address",
-        "mobile",
-        "mobile_number",
-        "phone",
-        "phone_number",
-    }
+from app.db.guardrails import (
+    DEFAULT_BLOCKED_TABLES,
+    PII_COLUMN_NAMES,
+    is_pii_column,
+    validate_and_rewrite_sql,
 )
-
-
-def is_pii_column(col_name: str) -> bool:
-    """Return True if a column name represents email/mobile PII."""
-    normalized = (col_name or "").strip().lower()
-    return normalized in PII_COLUMN_NAMES or normalized.endswith(
-        ("_email", "_mobile", "_phone")
-    )
 
 
 class DatabaseExecutionError(RuntimeError):
@@ -117,6 +103,14 @@ class SQLiteReadOnlyEngine(DatabaseEngine):
 
     def get_schema(self, hide_pii: bool = False) -> list[TableSchema]:
         conn = self._connect()
+        start = time.monotonic()
+
+        def _progress_check() -> int:
+            if (time.monotonic() - start) > self.query_timeout_seconds:
+                return 1
+            return 0
+
+        conn.set_progress_handler(_progress_check, 1000)
         try:
             tables_cur = conn.execute(
                 """
@@ -134,6 +128,10 @@ class SQLiteReadOnlyEngine(DatabaseEngine):
             schemas: list[TableSchema] = []
 
             for table_name in table_names:
+                if (time.monotonic() - start) > self.query_timeout_seconds:
+                    raise DatabaseExecutionError(
+                        f"Schema inspection timed out after {self.query_timeout_seconds:.2f}s."
+                    )
                 q_table = _quote_ident(table_name)
                 cols_cur = conn.execute(f"PRAGMA table_info({q_table});")
                 columns = [
@@ -171,9 +169,17 @@ class SQLiteReadOnlyEngine(DatabaseEngine):
                 )
 
             return schemas
+        except sqlite3.OperationalError as exc:
+            msg = str(exc)
+            if "interrupted" in msg.lower():
+                raise DatabaseExecutionError(
+                    f"Schema inspection timed out after {self.query_timeout_seconds:.2f}s."
+                ) from exc
+            raise DatabaseExecutionError(f"Failed to inspect SQLite schema: {msg}") from exc
         except sqlite3.Error as exc:
             raise DatabaseExecutionError(f"Failed to inspect SQLite schema: {exc}") from exc
         finally:
+            conn.set_progress_handler(None, 0)
             conn.close()
 
     def execute_readonly(
@@ -182,7 +188,12 @@ class SQLiteReadOnlyEngine(DatabaseEngine):
         max_rows: int = 100,
         hide_pii: bool = False,
     ) -> QueryResult:
-        safe_sql = validate_and_rewrite_sql(sql, dialect=self.dialect, max_rows=max_rows)
+        safe_sql = validate_and_rewrite_sql(
+            sql,
+            dialect=self.dialect,
+            max_rows=max_rows,
+            hide_pii=hide_pii,
+        )
         conn = self._connect()
         start = time.monotonic()
 
@@ -239,104 +250,110 @@ class PostgresReadOnlyEngine(DatabaseEngine):
         import psycopg
 
         timeout_ms = max(100, int(self.query_timeout_seconds * 1000))
-        with psycopg.connect(self.dsn) as conn:
-            conn.read_only = True
-            try:
-                with conn.cursor() as cur:
-                    cur.execute(f"SET LOCAL statement_timeout = '{timeout_ms}ms'")
-                    cur.execute(
-                        """
-                        SELECT table_name
-                        FROM information_schema.tables
-                        WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
-                        ORDER BY table_name
-                        """
-                    )
-                    table_names = [
-                        row[0]
-                        for row in cur.fetchall()
-                        if row[0].strip().lower() not in DEFAULT_BLOCKED_TABLES
-                    ]
-
-                    cur.execute(
-                        """
-                        SELECT kcu.table_name, kcu.column_name
-                        FROM information_schema.table_constraints tc
-                        JOIN information_schema.key_column_usage kcu
-                          ON tc.constraint_name = kcu.constraint_name
-                         AND tc.table_schema = kcu.table_schema
-                        WHERE tc.constraint_type = 'PRIMARY KEY'
-                          AND tc.table_schema = 'public'
-                        """
-                    )
-                    pk_pairs = {(row[0], row[1]) for row in cur.fetchall()}
-
-                    cur.execute(
-                        """
-                        SELECT
-                            kcu.table_name,
-                            kcu.column_name,
-                            ccu.table_name AS foreign_table_name,
-                            ccu.column_name AS foreign_column_name
-                        FROM information_schema.table_constraints AS tc
-                        JOIN information_schema.key_column_usage AS kcu
-                          ON tc.constraint_name = kcu.constraint_name
-                         AND tc.table_schema = kcu.table_schema
-                        JOIN information_schema.constraint_column_usage AS ccu
-                          ON ccu.constraint_name = tc.constraint_name
-                         AND ccu.table_schema = tc.table_schema
-                        WHERE tc.constraint_type = 'FOREIGN KEY'
-                          AND tc.table_schema = 'public'
-                        """
-                    )
-                    fk_by_table: dict[str, list[ForeignKeyInfo]] = {}
-                    for tbl, col, ref_tbl, ref_col in cur.fetchall():
-                        fk_by_table.setdefault(tbl, []).append(
-                            ForeignKeyInfo(
-                                from_column=col,
-                                to_table=ref_tbl,
-                                to_column=ref_col,
-                            )
-                        )
-
-                    schemas: list[TableSchema] = []
-                    for table_name in table_names:
+        try:
+            with psycopg.connect(self.dsn) as conn:
+                conn.read_only = True
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(f"SET LOCAL statement_timeout = '{timeout_ms}ms'")
                         cur.execute(
                             """
-                            SELECT column_name, data_type, is_nullable
-                            FROM information_schema.columns
-                            WHERE table_schema = 'public' AND table_name = %s
-                            ORDER BY ordinal_position
-                            """,
-                            (table_name,),
+                            SELECT table_name
+                            FROM information_schema.tables
+                            WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+                            ORDER BY table_name
+                            """
                         )
-                        columns = [
-                            ColumnInfo(
-                                name=row[0],
-                                type=row[1],
-                                nullable=(row[2] == "YES"),
-                                primary_key=(table_name, row[0]) in pk_pairs,
-                            )
+                        table_names = [
+                            row[0]
                             for row in cur.fetchall()
-                            if not (hide_pii and is_pii_column(row[0]))
+                            if row[0].strip().lower() not in DEFAULT_BLOCKED_TABLES
                         ]
+
                         cur.execute(
-                            "SELECT GREATEST(reltuples::bigint, 0) FROM pg_class WHERE relname = %s",
-                            (table_name,),
+                            """
+                            SELECT kcu.table_name, kcu.column_name
+                            FROM information_schema.table_constraints tc
+                            JOIN information_schema.key_column_usage kcu
+                              ON tc.constraint_name = kcu.constraint_name
+                             AND tc.table_schema = kcu.table_schema
+                             AND tc.table_name = kcu.table_name
+                            WHERE tc.constraint_type = 'PRIMARY KEY'
+                              AND tc.table_schema = 'public'
+                            """
                         )
-                        est_row = cur.fetchone()
-                        row_count = int(est_row[0]) if est_row and est_row[0] is not None else 0
-                        schemas.append(
-                            TableSchema(
-                                name=table_name,
-                                row_count=row_count,
-                                columns=columns,
-                                foreign_keys=fk_by_table.get(table_name, []),
+                        pk_pairs = {(row[0], row[1]) for row in cur.fetchall()}
+
+                        cur.execute(
+                            """
+                            SELECT
+                                kcu.table_name,
+                                kcu.column_name,
+                                ccu.table_name AS foreign_table_name,
+                                ccu.column_name AS foreign_column_name
+                            FROM information_schema.table_constraints AS tc
+                            JOIN information_schema.key_column_usage AS kcu
+                              ON tc.constraint_name = kcu.constraint_name
+                             AND tc.table_schema = kcu.table_schema
+                             AND tc.table_name = kcu.table_name
+                            JOIN information_schema.constraint_column_usage AS ccu
+                              ON ccu.constraint_name = tc.constraint_name
+                             AND ccu.table_schema = tc.table_schema
+                            WHERE tc.constraint_type = 'FOREIGN KEY'
+                              AND tc.table_schema = 'public'
+                            """
+                        )
+                        fk_by_table: dict[str, list[ForeignKeyInfo]] = {}
+                        for tbl, col, ref_tbl, ref_col in cur.fetchall():
+                            fk_by_table.setdefault(tbl, []).append(
+                                ForeignKeyInfo(
+                                    from_column=col,
+                                    to_table=ref_tbl,
+                                    to_column=ref_col,
+                                )
                             )
-                        )
-                    return schemas
-            finally:
-                conn.rollback()
+
+                        schemas: list[TableSchema] = []
+                        for table_name in table_names:
+                            cur.execute(
+                                """
+                                SELECT column_name, data_type, is_nullable
+                                FROM information_schema.columns
+                                WHERE table_schema = 'public' AND table_name = %s
+                                ORDER BY ordinal_position
+                                """,
+                                (table_name,),
+                            )
+                            columns = [
+                                ColumnInfo(
+                                    name=row[0],
+                                    type=row[1],
+                                    nullable=(row[2] == "YES"),
+                                    primary_key=(table_name, row[0]) in pk_pairs,
+                                )
+                                for row in cur.fetchall()
+                                if not (hide_pii and is_pii_column(row[0]))
+                            ]
+                            cur.execute(
+                                "SELECT GREATEST(reltuples::bigint, 0) FROM pg_class "
+                                "WHERE relname = %s AND relnamespace = 'public'::regnamespace AND relkind = 'r'",
+                                (table_name,),
+                            )
+                            est_row = cur.fetchone()
+                            row_count = int(est_row[0]) if est_row and est_row[0] is not None else 0
+                            schemas.append(
+                                TableSchema(
+                                    name=table_name,
+                                    row_count=row_count,
+                                    columns=columns,
+                                    foreign_keys=fk_by_table.get(table_name, []),
+                                )
+                            )
+                        return schemas
+                finally:
+                    conn.rollback()
+        except psycopg.Error as exc:
+            raise DatabaseExecutionError(f"Failed to inspect PostgreSQL schema: {exc}") from exc
 
     def execute_readonly(
         self,
@@ -346,7 +363,12 @@ class PostgresReadOnlyEngine(DatabaseEngine):
     ) -> QueryResult:
         import psycopg
 
-        safe_sql = validate_and_rewrite_sql(sql, dialect=self.dialect, max_rows=max_rows)
+        safe_sql = validate_and_rewrite_sql(
+            sql,
+            dialect=self.dialect,
+            max_rows=max_rows,
+            hide_pii=hide_pii,
+        )
         timeout_ms = max(100, int(self.query_timeout_seconds * 1000))
         start = time.monotonic()
         with psycopg.connect(self.dsn) as conn:

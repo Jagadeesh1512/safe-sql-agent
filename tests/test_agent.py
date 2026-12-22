@@ -276,11 +276,14 @@ def test_agent_tools_respect_hide_pii_flag(tmp_path: Path):
     assert "email" not in schema_text.lower()
     assert "mobile" not in schema_text.lower()
 
-    sql_out = tools["run_safe_sql"]("SELECT id, full_name, email, mobile FROM customers")
+    sql_out = tools["run_safe_sql"]("SELECT * FROM customers")
     assert "asha@example.com" not in sql_out
     assert "9876543210" not in sql_out
     assert "***REDACTED***" in sql_out
     assert trace.rows[0]["email"] == "***REDACTED***"
+
+    aliased_out = tools["run_safe_sql"]("SELECT email AS contact FROM customers")
+    assert aliased_out.startswith("ERROR:")
 
 
 def test_litellm_model_retries_on_503_and_falls_back_for_gemini(monkeypatch):
