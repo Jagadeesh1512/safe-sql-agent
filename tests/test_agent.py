@@ -332,3 +332,35 @@ def test_litellm_model_retries_on_503_and_falls_back_for_gemini(monkeypatch):
         "gemini/gemini-2.5-flash",
         "gemini/gemini-2.5-flash-lite",
     ]
+
+
+def test_tools_create_chart_rejects_zero_row_query_result(sample_engine: SQLiteReadOnlyEngine):
+    trace = TraceRecorder()
+    tools = {t.name: t for t in build_agent_tools(sample_engine, trace, max_rows=100)}
+
+    tools["run_safe_sql"]("SELECT home_hub, odometer_km FROM vehicles WHERE id = -999")
+    assert trace.row_count == 0
+
+    err = tools["create_chart"]("bar", "Empty", "home_hub", "odometer_km")
+    assert err.startswith("ERROR:")
+    assert trace.chart_spec is None
+
+
+def test_tools_create_chart_supports_line_pie_scatter_and_null_series_label(
+    sample_engine: SQLiteReadOnlyEngine,
+):
+    trace = TraceRecorder()
+    tools = {t.name: t for t in build_agent_tools(sample_engine, trace, max_rows=100)}
+    tools["run_safe_sql"]("SELECT unit_code, odometer_km FROM vehicles ORDER BY id")
+
+    tools["create_chart"]("line", "Odometer Trend", "unit_code", "odometer_km", series_label=None)
+    assert trace.chart_spec["data"][0]["type"] == "scatter"
+    assert trace.chart_spec["data"][0]["mode"] == "lines+markers"
+    assert trace.chart_spec["data"][0]["name"] == "odometer_km"
+
+    tools["create_chart"]("pie", "Odometer Share", "unit_code", "odometer_km")
+    assert trace.chart_spec["data"][0]["type"] == "pie"
+    assert trace.chart_spec["data"][0]["hole"] == 0.35
+
+    tools["create_chart"]("scatter", "Odometer Points", "unit_code", "odometer_km")
+    assert trace.chart_spec["data"][0]["mode"] == "markers"

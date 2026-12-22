@@ -104,7 +104,7 @@ def build_agent_tools(
 
         x_vals = [row.get(x_column) for row in trace.rows]
         y_vals = [row.get(y_column) for row in trace.rows]
-        label = series_label.strip() or y_column
+        label = (series_label or "").strip() or y_column
 
         if kind == "pie":
             trace_obj: dict[str, Any] = {
