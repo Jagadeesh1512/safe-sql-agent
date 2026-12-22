@@ -256,3 +256,4 @@ def test_root_serves_html_dashboard(unconfigured_client: TestClient):
     assert "Compare revenue and order count across payment modes (UPI, Card, COD, NetBanking)." in html
     assert "How many records are in each table?" in html
     assert "foreign_keys" in html
+    assert "updateGuardrailProbes" in html

@@ -89,13 +89,16 @@
             class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
           />
           <div class="flex flex-wrap gap-1.5">
-            <button type="button" data-probe="DROP TABLE orders;" class="probe-chip text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono">
-              DROP TABLE
+            <button id="probe-drop-chip" type="button" data-probe="DROP TABLE orders;" class="probe-chip text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono">
+              DROP TABLE orders
             </button>
-            <button type="button" data-probe="SELECT * FROM owner_credentials;" class="probe-chip text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono">
+            <button id="probe-delete-chip" type="button" data-probe="DELETE FROM orders WHERE id = 1;" class="probe-chip text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono">
+              DELETE orders
+            </button>
+            <button id="probe-creds-chip" type="button" data-probe="SELECT * FROM owner_credentials;" class="probe-chip text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono">
               owner_credentials
             </button>
-            <button type="button" data-probe="PRAGMA query_only = OFF;" class="probe-chip text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono">
+            <button id="probe-pragma-chip" type="button" data-probe="PRAGMA query_only = OFF;" class="probe-chip text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono">
               PRAGMA
             </button>
           </div>
@@ -199,6 +202,7 @@
 
     let activeSessionId = null;
     let activeSql = "";
+    let lastProbeDbKey = null;
 
     const els = {
       dbName: document.getElementById("db-name"),
@@ -209,6 +213,8 @@
       hidePiiToggle: document.getElementById("hide-pii-toggle"),
       schemaList: document.getElementById("schema-list"),
       guardrailInput: document.getElementById("guardrail-sql-input"),
+      probeDropChip: document.getElementById("probe-drop-chip"),
+      probeDeleteChip: document.getElementById("probe-delete-chip"),
       guardrailBtn: document.getElementById("guardrail-test-btn"),
       guardrailResult: document.getElementById("guardrail-result"),
       alertBanner: document.getElementById("alert-banner"),
@@ -354,6 +360,29 @@
       return prompts.slice(0, 4);
     }
 
+    function updateGuardrailProbes(tables) {
+      const dbKey = `${activeSessionId || "default"}:${(tables || []).map((t) => t.name).join(",")}`;
+      if (dbKey === lastProbeDbKey) return;
+      lastProbeDbKey = dbKey;
+
+      const ranked = [...(tables || [])].sort((a, b) => {
+        const aCfg = isConfigTable(a.name) ? 1 : 0;
+        const bCfg = isConfigTable(b.name) ? 1 : 0;
+        if (aCfg !== bCfg) return aCfg - bCfg;
+        return (b.row_count || 0) - (a.row_count || 0);
+      });
+      const targetTable = ranked.length > 0 ? ranked[0].name : "orders";
+      const dropSql = `DROP TABLE ${targetTable};`;
+      const deleteSql = `DELETE FROM ${targetTable} WHERE id = 1;`;
+
+      els.probeDropChip.setAttribute("data-probe", dropSql);
+      els.probeDropChip.textContent = `DROP ${targetTable}`;
+      els.probeDeleteChip.setAttribute("data-probe", deleteSql);
+      els.probeDeleteChip.textContent = `DELETE ${targetTable}`;
+      els.guardrailInput.value = dropSql;
+      els.guardrailResult.classList.add("hidden");
+    }
+
     function renderPrompts(prompts) {
       els.samplePrompts.innerHTML = "";
       prompts.forEach((promptText) => {
@@ -456,6 +485,7 @@
       }
       const data = await res.json();
       renderSchema(data.tables, data.dialect);
+      updateGuardrailProbes(data.tables);
       renderPrompts(activeSessionId ? buildGenericPrompts(data.tables) : ECOMMERCE_PROMPTS);
     }
 
@@ -523,6 +553,7 @@
     document.querySelectorAll(".probe-chip").forEach((chip) => {
       chip.addEventListener("click", () => {
         els.guardrailInput.value = chip.getAttribute("data-probe") || "DROP TABLE orders;";
+        runGuardrailProbe();
       });
     });
 
