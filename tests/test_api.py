@@ -258,3 +258,21 @@ def test_root_serves_html_dashboard(unconfigured_client: TestClient):
     assert "foreign_keys" in html
     assert "updateGuardrailProbes" in html
     assert "isEcommerceDemoSchema" in html
+    assert "Reverted to default database" in html
+
+
+def test_ask_and_guardrail_test_return_400_on_invalid_database_url(tmp_path: Path, monkeypatch):
+    for key in ("LLM_PROVIDER", "LLM_MODEL", "HF_TOKEN", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    settings = Settings(
+        _env_file=None,
+        database_url="mysql://user:pass@localhost/bad",
+        hf_token="hf_dummy",
+        session_root_dir=str(tmp_path / "sessions"),
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        ask_res = client.post("/ask", json={"question": "How many tables?"})
+        assert ask_res.status_code == 400
+        probe_res = client.post("/guardrail-test", json={"sql": "DROP TABLE x;"})
+        assert probe_res.status_code == 400

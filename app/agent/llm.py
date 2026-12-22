@@ -73,7 +73,7 @@ def _resolve_litellm_api_key(settings: Settings) -> str | None:
         return settings.groq_api_key
     if model_lower.startswith(("openai/", "gpt-")):
         return settings.openai_api_key
-    return settings.openai_api_key or settings.gemini_api_key or settings.groq_api_key
+    return None
 
 
 def is_model_configured(settings: Settings) -> bool:

@@ -151,6 +151,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             engine = session_manager.get_engine(payload.session_id)
         except SessionNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (FileNotFoundError, DatabaseExecutionError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         def _probe_sql() -> GuardrailTestResponse:
             try:
@@ -234,6 +236,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             engine = session_manager.get_engine(payload.session_id)
         except SessionNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (FileNotFoundError, DatabaseExecutionError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         def _execute_agent() -> AgentResponse:
             model = build_model(active_settings)

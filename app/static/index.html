@@ -490,8 +490,16 @@
       const res = await fetch(`/schema?${params.toString()}`);
       if (!res.ok) {
         const err = await res.json().catch(() => null);
+        if (res.status === 404 && activeSessionId) {
+          activeSessionId = null;
+          els.dbName.textContent = "E-Commerce Orders (Demo)";
+          els.resetDbBtn.classList.add("hidden");
+          els.resultsPanel.classList.add("hidden");
+          showAlert("Uploaded database session expired. Reverted to default database.", "warn");
+          return loadSchema();
+        }
         showAlert(formatErrorDetail(err && err.detail, "Failed to load database schema."));
-        return;
+        return false;
       }
       const data = await res.json();
       renderSchema(data.tables, data.dialect);
@@ -504,6 +512,7 @@
           ? ECOMMERCE_PROMPTS
           : buildGenericPrompts(data.tables)
       );
+      return true;
     }
 
     function renderTable(columns, rows) {
@@ -639,11 +648,16 @@
           showAlert(formatErrorDetail(data && data.detail, `Upload failed (HTTP ${res.status}).`));
           return;
         }
+        const prevSessionId = activeSessionId;
         activeSessionId = data.session_id;
+        const loaded = await loadSchema();
+        if (loaded === false) {
+          activeSessionId = prevSessionId;
+          return;
+        }
         els.dbName.textContent = data.filename;
         els.resetDbBtn.classList.remove("hidden");
         els.resultsPanel.classList.add("hidden");
-        await loadSchema();
       } catch (err) {
         showAlert("Network error while uploading database.");
       } finally {

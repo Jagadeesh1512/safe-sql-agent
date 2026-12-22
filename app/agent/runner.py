@@ -5,6 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel
 from smolagents import ToolCallingAgent
+from smolagents.memory import ActionStep
 
 from app.agent.tools import build_agent_tools
 from app.agent.trace import TraceRecorder
@@ -56,7 +57,8 @@ def run_analyst_agent(
     )
     raw_answer = agent.run(question)
     duration_ms = round((time.monotonic() - start) * 1000.0, 2)
-    steps_used = len(getattr(getattr(agent, "memory", None), "steps", []) or [])
+    raw_steps = getattr(getattr(agent, "memory", None), "steps", []) or []
+    steps_used = sum(1 for step in raw_steps if isinstance(step, ActionStep))
 
     return AgentResponse(
         answer=str(raw_answer) if raw_answer is not None else "",

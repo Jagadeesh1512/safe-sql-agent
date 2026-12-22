@@ -109,6 +109,14 @@ def test_is_model_configured_for_huggingface_and_litellm(monkeypatch):
     lt_model = build_model(gemini_ok)
     assert lt_model.model_id == "gemini/gemini-2.5-flash"
 
+    mismatched_prefix = Settings(
+        _env_file=None,
+        llm_provider="litellm",
+        llm_model="Qwen/Qwen2.5-72B-Instruct",
+        gemini_api_key="gem_test_123",
+    )
+    assert is_model_configured(mismatched_prefix) is False
+
 
 def test_tools_get_database_schema_formats_tables_and_columns(sample_engine: SQLiteReadOnlyEngine):
     trace = TraceRecorder()
@@ -244,7 +252,7 @@ def test_run_analyst_agent_uses_tool_calling_agent_and_returns_trace(sample_engi
     assert resp.columns == ["home_hub", "vehicle_count"]
     assert resp.row_count == 2
     assert resp.chart_spec is not None
-    assert resp.steps_used >= 3
+    assert resp.steps_used == 4
     assert resp.duration_ms >= 0.0
 
 
