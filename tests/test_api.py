@@ -254,3 +254,5 @@ def test_root_serves_html_dashboard(unconfigured_client: TestClient):
     assert "Show monthly revenue and order count over the last 6 months." in html
     assert "What are the top 10 cities by total order value?" in html
     assert "Compare revenue and order count across payment modes (UPI, Card, COD, NetBanking)." in html
+    assert "How many records are in each table?" in html
+    assert "foreign_keys" in html

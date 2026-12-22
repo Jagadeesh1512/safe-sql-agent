@@ -253,18 +253,105 @@
       return fallback;
     }
 
+    function isConfigTable(name) {
+      return /(?:^|_)(?:settings|config|migrations|audit_log)$/i.test(name || "");
+    }
+
+    function pickColumn(table, patterns, excludeIds = true) {
+      if (!table || !Array.isArray(table.columns)) return null;
+      for (const pattern of patterns) {
+        const match = table.columns.find((col) => {
+          const name = (col.name || "").toLowerCase();
+          if (excludeIds && (name === "id" || name.endsWith("_id"))) return false;
+          return pattern.test(name);
+        });
+        if (match) return match.name;
+      }
+      return null;
+    }
+
     function buildGenericPrompts(tables) {
       if (!tables || tables.length === 0) return ECOMMERCE_PROMPTS;
-      const first = tables[0].name;
-      const prompts = [
-        `Show row counts across all tables and summarize ${first}.`,
-        `Show the top 10 records from ${first}.`,
-      ];
-      if (tables.length > 1) {
-        prompts.push(`How do ${tables[0].name} and ${tables[1].name} relate, and what are the top aggregates?`);
+
+      const ranked = [...tables].sort((a, b) => {
+        const aCfg = isConfigTable(a.name) ? 1 : 0;
+        const bCfg = isConfigTable(b.name) ? 1 : 0;
+        if (aCfg !== bCfg) return aCfg - bCfg;
+        return (b.row_count || 0) - (a.row_count || 0);
+      });
+
+      const primary = ranked[0];
+      const prompts = [];
+      const addPrompt = (text) => {
+        if (text && !prompts.includes(text)) prompts.push(text);
+      };
+
+      if (ranked.length > 1) {
+        addPrompt("How many records are in each table?");
       }
-      prompts.push(`Summarize key trends and outliers in ${first}.`);
-      return prompts;
+
+      const categoryPatterns = [
+        /^(?:status|plan|tier|segment|category|type|mode|payment_mode|refund_status|reason)$/,
+        /(?:status|tier|plan|category|type|city|state|hub|role|gender|group)$/,
+      ];
+      for (const tbl of ranked) {
+        const catCol = pickColumn(tbl, categoryPatterns);
+        if (catCol) {
+          addPrompt(`Break down ${tbl.name} by ${catCol}.`);
+          break;
+        }
+      }
+
+      const numericPatterns = [
+        /(?:total|amount|revenue|price|fee|cost|balance|salary|spend|refund)/,
+        /^(?:qty|quantity|hours|distance_km|odometer_km|stock_qty|score)$/,
+      ];
+      const datePatterns = [/(?:ordered_at|paid_at|returned_at|created_at|joined_at|date|_at)$/];
+
+      let addedRelationOrMetric = false;
+      for (const tbl of ranked) {
+        const numCol = pickColumn(tbl, numericPatterns);
+        const fks = Array.isArray(tbl.foreign_keys) ? tbl.foreign_keys : [];
+        if (numCol && fks.length > 0) {
+          addPrompt(`Which ${fks[0].to_table} have the highest total ${numCol} in ${tbl.name}?`);
+          addedRelationOrMetric = true;
+          break;
+        }
+      }
+
+      if (!addedRelationOrMetric) {
+        for (const tbl of ranked) {
+          const numCol = pickColumn(tbl, numericPatterns);
+          const dateCol = pickColumn(tbl, datePatterns);
+          if (numCol && dateCol) {
+            addPrompt(`Show monthly total ${numCol} in ${tbl.name} over time.`);
+            addedRelationOrMetric = true;
+            break;
+          }
+          if (numCol) {
+            addPrompt(`Show the top 10 ${tbl.name} by ${numCol}.`);
+            addedRelationOrMetric = true;
+            break;
+          }
+        }
+      }
+
+      for (const tbl of ranked) {
+        const dateCol = pickColumn(tbl, datePatterns);
+        if (dateCol) {
+          addPrompt(`Show monthly ${tbl.name} count using ${dateCol}.`);
+          break;
+        }
+      }
+
+      if (prompts.length < 4) {
+        addPrompt(`Show the 10 most recent records from ${primary.name}.`);
+      }
+      if (prompts.length < 4 && ranked.length > 1) {
+        addPrompt(`Break down ${ranked[1].name} by its key columns.`);
+      }
+
+      return prompts.slice(0, 4);
     }
 
     function renderPrompts(prompts) {
