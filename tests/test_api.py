@@ -276,3 +276,22 @@ def test_ask_and_guardrail_test_return_400_on_invalid_database_url(tmp_path: Pat
         assert ask_res.status_code == 400
         probe_res = client.post("/guardrail-test", json={"sql": "DROP TABLE x;"})
         assert probe_res.status_code == 400
+
+
+def test_guardrail_test_blocks_pii_alias_when_hide_pii_true(unconfigured_client: TestClient):
+    blocked = unconfigured_client.post(
+        "/guardrail-test",
+        json={"sql": "SELECT email AS contact FROM customers;", "hide_pii": True},
+    )
+    assert blocked.status_code == 200
+    body = blocked.json()
+    assert body["allowed"] is False
+    assert "Layer 1" in body["blocked_layer"]
+    assert "pii" in body["reason"].lower()
+
+    allowed = unconfigured_client.post(
+        "/guardrail-test",
+        json={"sql": "SELECT email AS contact FROM customers;", "hide_pii": False},
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["allowed"] is True

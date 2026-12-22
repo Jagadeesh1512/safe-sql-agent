@@ -174,3 +174,26 @@ def test_delete_session_removes_file_and_session(tmp_path: Path):
     assert list(sessions_dir.rglob("del.db")) == []
     with pytest.raises(SessionNotFoundError):
         mgr.get_engine(info.session_id)
+
+
+def test_rolling_ttl_extends_active_session_on_access(tmp_path: Path, monkeypatch):
+    db_bytes = _make_sqlite_bytes(tmp_path, "CREATE TABLE t (id INT);")
+    settings = Settings(
+        _env_file=None,
+        session_ttl_minutes=1,
+        session_root_dir=str(tmp_path / "sessions"),
+    )
+    mgr = DatabaseSessionManager(settings)
+
+    base_time = 2_000_000.0
+    monkeypatch.setattr(time, "time", lambda: base_time)
+    info = mgr.create_session("rolling.db", db_bytes)
+
+    # Access at +40s refreshes rolling TTL to +100s
+    monkeypatch.setattr(time, "time", lambda: base_time + 40.0)
+    assert mgr.get_engine(info.session_id) is not None
+
+    # Still valid at +80s (past original +60s expiry)
+    monkeypatch.setattr(time, "time", lambda: base_time + 80.0)
+    assert mgr.cleanup_expired() == 0
+    assert mgr.get_engine(info.session_id) is not None
